@@ -1606,7 +1606,7 @@ for key, clip in speech16.items():
         greedy = model.generate(clip_features, language="fr", task="transcribe")
         # same call as greedy, plus the one argument that turns on beam search with 5 beams
         beam = model.generate(
-            clip_features, language="fr", task="transcribe", num_beans=5
+            clip_features, language="fr", task="transcribe", num_beams=5
         )
     greedy_text = tokenizer.decode(greedy[0], skip_special_tokens=True)
     beam_text = tokenizer.decode(beam[0], skip_special_tokens=True)
@@ -1625,26 +1625,30 @@ def score_sentence(clip, sentence):
 
     :param clip: 16 kHz audio
     :param sentence: the expected text, starting with a space, like " Comment ça va ?"
-    :return: the sentence's token IDs (ending with <|endoftext|>) and one log-probability per token
+    :return: the sentence's token IDs (ending with <|endoftext|>), one log-probability per token, and the full
+             log-probability rows (one row of 51865 per expected token)
     """
     clip_features = processor(
         clip, sampling_rate=TARGET_SR, return_tensors="pt"
     ).input_features
     expected_ids = tokenizer.encode(sentence, add_special_tokens=False) + [end_id]
+    print(expected_ids)
     # the decoder input: the 4 start tokens followed by the expected tokens, as a (1, n) tensor
-    decoder_input_ids = ...
+    decoder_input_ids = torch.tensor([start_ids + expected_ids])
     with torch.no_grad():
         logits = model(
             input_features=clip_features, decoder_input_ids=decoder_input_ids
         ).logits
     # turn the (n, 51865) scores into log-probabilities over the vocabulary (torch.log_softmax, last dimension)
-    log_probs = ...
+    log_probs = torch.log_softmax(logits[0], dim=-1)
     # keep only the rows that predict an expected token: row i predicts token i + 1, so start one row before
     # the first expected token and drop the last row. Expect len(expected_ids) rows.
-    predicting_expected = ...
+    predicting_expected = log_probs[len(start_ids) - 1 : -1]
     # from each row, pick the log-probability of the token that was expected (.gather on dimension 1)
-    token_log_probs = ...
-    return expected_ids, token_log_probs
+    token_log_probs = predicting_expected.gather(
+        1, torch.tensor(expected_ids).unsqueeze(1)
+    ).squeeze(1)
+    return expected_ids, token_log_probs, predicting_expected
 
 
 tries = [
@@ -1653,15 +1657,138 @@ tries = [
     (("ref", "comment ça va"), " Comment ça va ?"),
 ]
 for key, sentence in tries:
-    expected_ids, token_log_probs = score_sentence(speech16[key], sentence)
+    expected_ids, token_log_probs, rows = score_sentence(speech16[key], sentence)
     pieces = " | ".join(
-        f"{tokenizer.decode([i])!r} {lp:.2f}"
+        f"{tokenizer.decode([i])!r} {lp.exp():.0%}"
         for i, lp in zip(expected_ids, token_log_probs)
     )
     print(
-        f"{key[0]:4s} said {key[1]!r}, scored against {sentence!r}: average {token_log_probs.mean():.3f}"
+        f"{key[0]:4s} said {key[1]!r}, scored against {sentence!r}: average {token_log_probs.mean():.3f} (~{token_log_probs.mean().exp():.0%} per token)"
     )
     print(f"     {pieces}")
+    for i, row in zip(expected_ids, rows):
+        top = row.topk(5)
+        alternatives = ", ".join(
+            f"{tokenizer.decode([t])!r} {lp.exp():.0%}"
+            for lp, t in zip(top.values, top.indices)
+        )
+        print(
+            f"       expected {tokenizer.decode([i])!r:12s} {row[i].exp():4.0%} | top 5: {alternatives}"
+        )
+
+# Notes, task 3:
+# Q1. Whisper never wrote any words in this task. So what exactly does the 39% for " Comment" measure?
+# My answer: (skipped)
+# Answer: how strongly my audio supports " Comment" as the first token, given the start tokens:
+#     P(" Comment" | audio, earlier tokens), a conditional probability (a probability given that something else
+#     is known). I choose the words; the model only rates them. It is not what Whisper would have written itself.
+#
+# Q2. Why is one forward pass enough to score all 5 tokens, instead of 5 passes, one per token?
+# My answer: one forward pass is enough because the model does not look ahead it was called causal mask at any
+#     toekn i to predict i + 1 it looks at only 0 to i
+# Answer: right. The causal mask (a rule inside attention that blocks each position from seeing later positions)
+#     makes row i depend only on tokens 0 to i and the audio. With teacher forcing (giving the decoder the correct
+#     earlier tokens instead of its own guesses) all inputs are known up front, so every row is computed at the
+#     same time and gets exactly what it would have got step by step.
+#
+# Q3. My " ?" got 53%, and 28% went to "?" without a space. Does that mean my intonation was bad? What should the
+#     app do with tokens like "?" and <|endoftext|>?
+# My answer: ignore spacing for puncutation
+# Answer: not intonation: Whisper is unsure how to write the punctuation (" ?" vs "?"), not how I said it.
+#     Safer than ignoring spacing: leave punctuation and <|endoftext|> out of the pronunciation score entirely,
+#     they say nothing about how a word was pronounced.
+#
+# Q4. Name two reasons other than pronunciation that could make my score lower than the reference's.
+# My answer: distance to the mic, quality of the recording device
+# Answer: those are real. The one in my own output is capitalisation: 10% went to " comment" (lowercase), the same
+#     word written differently. Others: the phone's noise suppression and compression, and speaking speed. So the
+#     score mixes pronunciation with recording and spelling effects: merge same-word variants (" Comment" and
+#     " comment") and compare learners under similar recording conditions.
+#
+# Q5. The lesson expects "Comment ça va" but a learner says "Comment allez-vous". Using the numbers from my run,
+#     how would the app notice, and what would it tell the learner?
+# My answer: the app would compare the score, for comment ca va and then let the use know the score? not sure we
+#     cant go and check against all kind of words everytime a learner is supposed to say something definite
+# Answer: no need to test other sentences: each row already holds the probability of all 51,865 tokens. When I
+#     scored " Comment allez-vous ?" on my "comment ça va", the expected " allez" got 0%, and the same row's top 1
+#     was " ça" at 84%. So the app can say "expected 'allez', it sounded like 'ça'" for free.
+#     Catch: after that wrong word, "-" scored 92% and "vous" 99% although I never said them. Teacher forcing fed
+#     " Comment allez" as if it had been said, and "-vous" is the obvious next piece. After the first clearly
+#     wrong word, the scores of the words after it can't be trusted.
+#
+# Q6. Some words are split into several tokens. How would you turn token scores into one score per word?
+# My answer: take the mean should be easy, look at the common practise if not mean then weighted mean?
+# Answer: the mean works, but of the log-probabilities, not the percentages: that is the geometric mean
+#     probability (the typical per-piece probability when probabilities multiply), the usual practice. Another
+#     option is the minimum (the weakest piece), which catches one badly pronounced syllable. A token that starts
+#     with a space starts a new word.
+#
+# Q7. Which alternative in the top 5 told me about the nasal ending, and why is it evidence of that?
+# My answer: comment and come geting score told me about the lack of nasal pronounctation
+# Answer: " Comme" (10%) and " comme" (4%). "comme" (kom) and "comment" (ko-MAHN) sound the same at the start and
+#     differ only in the final nasal vowel (a vowel where air also flows through the nose). When Whisper splits
+#     probability between them, the part of my audio that tells them apart was unclear. The reference sent almost
+#     nothing to "comme". It is a strong hint, not proof: Whisper recognises words, not single sounds, so a cut-off
+#     or quiet ending could cause the same split.
 
 # %% task 4: final notes, the three most important things I learned in ML-0, and how each matters for the app
+# 1: i learned about sampling rate nyquist limit. if we sample at 16khz anything above 8khz must be filtered out before
+# resampling down to 16khz. If we dont do this then it will act as noise because a 9khz tone will show up
+# as a fake 7 khz tone (aliasing).
+#
+# *: a .wav file format has  a lot of details while m4a is lossy compression. we lose details. voice models do not need wav:
+# every format is decoded to raw samples first, and Whisper was trained mostly on compressed internet audio. Converting
+# m4a to wav does not bring details back. Lossless (wav, flac) only matters for storing audio I will process many times.
+#
+# *. still have not completely mastered the fundamentals as much as i would like to.
+# What i mean is pitch, tones, harmonics, FFT and these concepts still are not hammered out.
+# I would love to study text and watch videos like the old days but dont have the time to do so.
+#
+# *. prosody (the rhythm, stress and melody of speech: pitch curve, loudness, speed) can be used for emotion recognization. This is another wow learning moment, but like
+# i meantioned above i get how and why but not confident in my ability to explain it.
+#
+# 2. spectograms: a feature representation (a reshaped form of the data that makes patterns easier to learn) of spoken
+# audio; the raw samples are already a tensor.
+# This tensor is a figure: some audio models treat it as an image and use 2-D CNNs. Whisper uses two 1-D convolutions
+# that slide along time (the 80 mel rows are input channels), then a transformer. Insane when you think about it.
+# spectograms are also handy as spoken words show similar patterns for anyone who speaks them, but not the same figure:
+# pitch changes how far apart the harmonic stripes are, formants shift with the size of the vocal tract (higher for
+# female voices), and speaking speed stretches the figure. That is why models train on thousands of speakers.
+#
+#
+# Log-mel: log mel bucketizes normal spectograms so that the no of rows falls to 80 (128 for whisper large-v3).
+# The mel buckets are narrow at low frequencies and wide at high ones, like human hearing. We lose fine detail (mostly
+# the exact harmonics, a lot of it speaker identity) but keep the formant shape that decides the vowel, and it makes it
+# easy for model to learns patterns as input dimension is reduced to 80
+#
+# The compromise between frequency and time.
+# The figure from sepctogram block task 4 demonstrates this perfectly.
+# This figure also shows why whisper uses 25 ms frames (400 samples, hop 10 ms) as you get the best of both worlds.
+# A 25 ms frame gives 1 / 0.025 s = 40 Hz between frequency rows: same choice, seen from the frequency side.
+# Short window: sharp in time, blurry in frequency. Long window: the other way round. 25 ms is the middle.
+#
+# 3. whisper:
+# whisper always expects an audio of 30sec.
+# if less it will padd it with silence.
+# if more, the code around the model (Hugging Face pipeline or OpenAI's long-form transcription) breaks it into 30sec
+# chunks. The chunks overlap by a few seconds, so a word cut at a boundary appears whole in one of them and the
+# transcripts are merged. This is not the FFT overlap: STFT frames are 25 ms with a 10 ms hop and only build the
+# spectogram columns, chunks are 30 sec and feed long audio.
+# There is also attention but this is another lacking i need to hammer out my understanding of attention properly.
+#
+# whisper is a encoder decoder architecture.
+# encoder takes the log mel audio and encodes.
+# It passes this encoded tensor (1500 vectors) to the decoder, which looks at it with cross-attention in every layer.
+# The decoder: this was another "insane" momement for me.
+# audio processing models are alos autoregressive, like nlp: both pick the most likely next token. The difference is
+# what they condition on: a language model sees only the previous text, whisper sees the previous text plus the audio
+# (cross-attention) plus tags like transcribe, translate and the language, which work like a prompt. So whisper is a
+# translation model whose source language is audio, and the next token genereted will be what the model thinks the
+# audio is.
+# if i say comment ca va? it will generate comment ca va because it processses the audio log mel tensor
+# and generates the token that it think best represnts the spoken audio.
+# Teacher forcing turns this around for the app: feed the expected sentence as decoder input and read how likely each
+# expected token is given the learner's audio, flag weak words, use the top 5 to say what it sounded like instead,
+# and distrust the scores after the first wrong word.
+#
 #
