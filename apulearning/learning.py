@@ -37,6 +37,7 @@ print(torch.__version__, librosa.__version__)
 # the 48000 is the sample rate of the recording device.
 # sample = sample rate * time
 # my voice will have frequency which is calculated using ?
+# Tone: it is a pattern across samples. Using tone we can seperate happy speach from sad speech.
 #
 # Tasks:
 # 1. download native reference clips with transcripts: "bonjour" and "comment ça va" (Lingua Libre, 48 kHz wav); the transcript is the ground truth
@@ -979,19 +980,688 @@ fig.tight_layout()
 plt.show()
 
 # %% task 7: write observations
+# 1. Speech is made three ways, and they can mix:
+#    cords (vowels, m, n, l): horizontal lines (harmonics)
+#    hiss (s, ç, f, ch): fuzzy cloud high up, no lines
+#    block and pop (p, t, k): a gap, then a thin vertical line
+#    mixes: z, v, j = cords + hiss; b, d = cords + block
+# 2. In my recordings: ç at 0.28-0.33 s in comment ça va has no pitch and 69-87% of its energy above 3000 Hz.
+#    j at 0.46-0.51 s in bonjour still has a pitch, and up to 21% above 3000 Hz, because the cords keep running.
+#    My b has the cords running for about 0.14 s before the lips open, which is normal for French b.
+# 3. My pitch is about 122 Hz: my cords snap 122 times per second, once every 8.2 ms. Each snap makes
+#    122, 244, 366, ... Hz all at once. Those are the harmonics, the horizontal lines.
+#    The cords set where the lines are; the mouth shape sets how bright each line is (formants);
+#    the push of air sets how loud it all is. Moving pitch carries questions and emotion.
+# 4. Task 4, why the panels look different. Rows are 16000 / n_fft Hz apart:
+#    128 samples = 8 ms, rows 125 Hz apart. The window holds about one snap, so it can't tell 122 from 244 Hz:
+#    no lines, just loudness going up and down over time (vertical stripes).
+#    400 samples = 25 ms, rows 40 Hz apart. About 3 snaps fit, enough to separate harmonics 122 Hz apart: lines.
+#    2048 samples = 128 ms, rows 7.8 Hz apart. Very sharp lines, but each column blurs 128 ms of sound,
+#    so fast things like the b pop smear out.
+#    Short window: sharp in time, blurry in frequency. Long window: the other way round. 25 ms is the middle.
+# 5. Task 5: the cyan line is my pitch from pyin. The white lines are pitch x 2, 3, 4, 5. They are only a check:
+#    if they sit on the stripes, the stripes really are harmonics and pyin isn't off by 2x. Whisper never uses them.
+# 6. Task 6: naive resampling (keeping every 3rd sample) folds sound above 8000 Hz back down. The red in
+#    naive minus proper is that fake sound. It should be strongest at the ç, the sound with the most energy above 8000 Hz.
+#
+# %% Block 5 - Log mel
+# Notes:
+# 1. The task 3 spectrogram has 201 rows, 40 Hz apart, from 0 to 8000 Hz. Whisper doesn't use it directly.
+# 2. Ears are fine at the bottom and coarse at the top: 100 vs 140 Hz sounds very different, 7000 vs 7040 Hz
+#    sounds the same. Mel (a pitch scale matching how we hear) is a ruler with that shape.
+# 3. A mel filterbank pours the 201 rows into 80 buckets: about 37 Hz wide at the bottom, about 290 Hz wide
+#    at the top. Each bucket is a triangle that adds up the rows under it.
+# 4. Log: take log10 of each bucket's energy, so quiet and loud sounds fit on one scale (like dB).
+# 5. Whisper then pads the audio to 30 s, keeps only the top 8 (80 dB) below the loudest point, and
+#    scales with (x + 4) / 4. Result: 80 x 3000 numbers per clip (large-v3 uses 128 buckets, not 80).
+#
+# Tasks:
+# 1. draw the 80 mel triangles (librosa.filters.mel(sr=16000, n_fft=400, n_mels=80)); print how wide buckets 1, 40 and 79 are
+# 2. build log-mel of my bonjour by hand: power spectrogram (n_fft=400, hop=160), filterbank @ power, log10
+# 3. plot the task 3 spectrogram next to my log-mel; where did the harmonic lines go?
+# 4. add Whisper's steps (pad to 480000 samples, mirror-pad the edges (pad_mode="reflect"), drop the last frame, clip at max - 8, (x + 4) / 4) and compare
+#    with WhisperFeatureExtractor on the same clip: biggest difference should be about 0.00001
+# 5. plot the full 80 x 3000 features: how many frames are my voice and how many are padding?
+# 6. write observations
+#
+# %% task 1: draw the 80 mel triangles; print how wide buckets 1, 40 and 79 are
+N_MELS = 80
+fb = librosa.filters.mel(sr=TARGET_SR, n_fft=FRAME, n_mels=N_MELS)
+row_freqs = np.fft.rfftfreq(FRAME, 1 / TARGET_SR)
+edges = librosa.mel_frequencies(n_mels=N_MELS + 2, fmax=TARGET_SR / 2)
+print(f"filterbank shape: {fb.shape} (buckets x spectrogram rows)")
+
+for b in [1, 40, 79]:
+    low, centre, high = edges[b], edges[b + 1], edges[b + 2]
+    rows = np.count_nonzero(fb[b])
+    print(
+        f"bucket {b:2d}: centre {centre:6.0f} Hz, {centre - low:4.0f} Hz from the bucket below, "
+        f"covers {low:5.0f}-{high:5.0f} Hz ({rows} rows), peak height {fb[b].max():.5f}"
+    )
+
+fig, axes = plt.subplots(2, 1, figsize=(12, 7))
+for b in range(N_MELS):
+    axes[0].plot(row_freqs, fb[b], color="lightgray", linewidth=0.8)
+for b, color in zip([0, 10, 40, 79], plt.cm.tab10.colors):
+    axes[0].plot(row_freqs, fb[b], color=color, linewidth=2, label=f"bucket {b}")
+axes[0].set_xlabel("frequency (Hz)")
+axes[0].set_ylabel("weight")
+axes[0].set_title("80 mel triangles: each one adds up the spectrogram rows under it")
+axes[0].legend()
+
+axes[1].plot(edges[1:-1], np.arange(N_MELS), marker=".")
+axes[1].set_xlabel("bucket centre (Hz)")
+axes[1].set_ylabel("bucket number")
+axes[1].set_title("bucket centres: close together at the bottom, far apart at the top")
+fig.tight_layout()
+plt.show()
+
+# %% task 2: build log-mel of my bonjour by hand: power spectrogram (n_fft=400, hop=160), filterbank @ power, log10
+y = speech16[("me", "bonjour")]
+power = np.abs(librosa.stft(y, n_fft=FRAME, hop_length=HOP)) ** 2
+mel = fb @ power
+log_mel = np.log10(np.maximum(mel, 1e-10))
+print(f"clip: {len(y)} samples = {len(y) / TARGET_SR:.2f} s")
+print(f"power spectrogram: {power.shape} (rows x frames)")
+print(f"after the filterbank: {mel.shape} (buckets x frames)")
+print(f"log-mel values from {log_mel.min():.2f} to {log_mel.max():.2f}")
+print(
+    f"numbers per frame: {power.shape[0]} -> {mel.shape[0]}, {power.shape[0] / mel.shape[0]:.1f}x fewer"
+)
+
+# %% task 3: plot the task 3 spectrogram next to my log-mel; where did the harmonic lines go?
+fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+db = librosa.power_to_db(power, ref=np.max)
+img = librosa.display.specshow(
+    db,
+    sr=TARGET_SR,
+    hop_length=HOP,
+    x_axis="time",
+    y_axis="hz",
+    ax=axes[0],
+    vmin=-80,
+    vmax=0,
+)
+axes[0].set_title(f"spectrogram: {power.shape[0]} rows, 40 Hz apart")
+fig.colorbar(img, ax=axes[0], format="%+2.0f dB")
+img = axes[1].imshow(
+    log_mel,
+    origin="lower",
+    aspect="auto",
+    extent=[0, power.shape[1] * HOP / TARGET_SR, 0, N_MELS],
+    vmin=log_mel.max() - 8,
+    vmax=log_mel.max(),
+)
+axes[1].set_xlabel("Time")
+axes[1].set_ylabel("bucket number")
+axes[1].set_title(f"log-mel: {N_MELS} buckets, fine at the bottom, coarse at the top")
+fig.colorbar(img, ax=axes[1], label="log10 energy")
+for b in [0, 20, 40, 60, 79]:
+    axes[0].axhline(edges[b + 1], color="white", linewidth=0.5, linestyle="--")
+    axes[1].axhline(b + 0.5, color="white", linewidth=0.5, linestyle="--")
+fig.suptitle("dashed lines: the centres of buckets 0, 20, 40, 60, 79 on both pictures")
+fig.tight_layout()
+plt.show()
+
+# %% task 4: add Whisper's steps and compare with WhisperFeatureExtractor on the same clip
+CHUNK = 30 * TARGET_SR
+padded = np.pad(y, (0, CHUNK - len(y)))
+whisper_power = (
+    np.abs(librosa.stft(padded, n_fft=FRAME, hop_length=HOP, pad_mode="reflect")) ** 2
+)
+whisper_power = whisper_power[:, :-1]
+mine = np.log10(np.maximum(fb @ whisper_power, 1e-10))
+mine = np.maximum(mine, mine.max() - 8)
+mine = (mine + 4) / 4
+
+feature_extractor = WhisperFeatureExtractor()
+theirs = feature_extractor(
+    y, sampling_rate=TARGET_SR, return_tensors="np"
+).input_features[0]
+print(f"padded audio: {len(padded)} samples = {len(padded) / TARGET_SR:.0f} s")
+print(f"mine: {mine.shape}, WhisperFeatureExtractor: {theirs.shape}")
+print(f"biggest difference: {np.abs(mine - theirs).max():.7f}")
+print(f"values from {mine.min():.3f} to {mine.max():.3f}")
+
+# %% task 5: plot the full 80 x 3000 features: how many frames are my voice and how many are padding?
+voice_frames = int(np.ceil(len(y) / HOP))
+print(f"voice: {voice_frames} frames ({voice_frames / theirs.shape[1]:.1%})")
+print(f"padding: {theirs.shape[1] - voice_frames} frames")
+print(
+    f"value in the padding: {theirs[:, -1].min():.3f} (the floor: loudest - 8, then (x + 4) / 4)"
+)
+
+fig, axes = plt.subplots(2, 1, figsize=(15, 7))
+for ax, end in zip(axes, (theirs.shape[1], voice_frames + 50)):
+    img = ax.imshow(
+        theirs[:, :end],
+        origin="lower",
+        aspect="auto",
+        extent=[0, end / 100, 0, N_MELS],
+        vmin=theirs.min(),
+        vmax=theirs.max(),
+    )
+    ax.axvline(voice_frames / 100, color="red", linewidth=1)
+    ax.set_xlabel("Time (s)")
+    ax.set_ylabel("bucket number")
+    fig.colorbar(img, ax=ax)
+axes[0].set_title("what Whisper sees: all 30 s (red line = end of my voice)")
+axes[1].set_title("zoomed in on the start")
+fig.tight_layout()
+plt.show()
+
+# %% task 6: write observations
 #
 
-# %% Block 5 - Log mel
-# build log-mel by hand, then compare it with WhisperFeatureExtractor on the same clip
-print("b")
 # %% Block 6 - Whisper encoder decoder
-# load a small model and look at the encoder and decoder
-# follow the shapes: 30 s of audio -> 80x3000 mel frames -> 1500 encoder states
-print("b")
+# Notes:
+# 1. Whisper is an encoder-decoder transformer, like T5 or the original translation transformer.
+#    The encoder reads the sound once. The decoder writes text one token at a time.
+# 2. Encoder: 80 x 3000 log-mel -> two 1D convolutions over time (the second one skips every other frame,
+#    so 3000 -> 1500) -> add position vectors -> 12 transformer layers -> 1500 vectors, one per 20 ms.
+# 3. Decoder: token embeddings + positions -> 12 layers, each with
+#    self-attention (look at earlier tokens only) and cross-attention (look at all 1500 encoder vectors)
+#    -> one score per vocabulary token (logits).
+# 4. whisper-small: 244M parameters, vectors of 768 numbers, 12 heads. Same design from tiny to large,
+#    only bigger. Here 3000 frames play the role of input tokens, and 80 numbers per frame play the role
+#    of the embedding, except the conv layers turn them into 768.
+#
+# Tasks:
+# 1. load whisper-small; print its size: vector size, layers, heads, vocabulary, parameters in the encoder vs the decoder
+# 2. follow the shapes of my bonjour through the encoder: input -> conv1 -> conv2 -> + positions -> layers -> output
+# 3. look at the 1500 encoder vectors: which are my voice, which are padding, and how alike are they?
+# 4. one decoder pass with the start tokens: follow the shapes from token IDs to logits
+# 5. cross-attention on my "comment ça va": for each token Whisper writes, which part of my audio does it look at?
+#    (use the alignment heads: the few heads Whisper's authors found follow time)
+# 6. write observations
+#
+# %% task 1: load whisper-small; print its size
+MODEL_NAME = "openai/whisper-small"
+processor = WhisperProcessor.from_pretrained(MODEL_NAME)
+model = WhisperForConditionalGeneration.from_pretrained(
+    MODEL_NAME, attn_implementation="eager"
+)
+model.eval()
+config = model.config
+encoder = model.model.encoder
+decoder = model.model.decoder
+
+
+def count(module):
+    """
+    Number of parameters in a module.
+
+    :param module: a torch module
+    :return: the number of parameters
+    """
+    return sum(p.numel() for p in module.parameters())
+
+
+print(f"vector size (d_model): {config.d_model}")
+print(
+    f"encoder: {config.encoder_layers} layers, {config.encoder_attention_heads} heads, {count(encoder) / 1e6:.0f}M parameters"
+)
+print(
+    f"decoder: {config.decoder_layers} layers, {config.decoder_attention_heads} heads, {count(decoder) / 1e6:.0f}M parameters"
+)
+print(f"vocabulary: {config.vocab_size} tokens")
+print(
+    f"mel buckets in: {config.num_mel_bins}, encoder positions: {config.max_source_positions}, decoder positions: {config.max_target_positions}"
+)
+print(f"total: {count(model) / 1e6:.0f}M parameters")
+
+# %% task 2: follow the shapes of my bonjour through the encoder
+y = speech16[("me", "bonjour")]
+features = processor(y, sampling_rate=TARGET_SR, return_tensors="pt").input_features
+shapes = []
+hooks = [
+    encoder.conv1.register_forward_hook(
+        lambda m, i, o: shapes.append(("conv1 (kernel 3, stride 1)", o.shape))
+    ),
+    encoder.conv2.register_forward_hook(
+        lambda m, i, o: shapes.append(("conv2 (kernel 3, stride 2)", o.shape))
+    ),
+    encoder.layers[0].register_forward_hook(
+        lambda m, i, o: shapes.append(("into layer 1 (after + positions)", i[0].shape))
+    ),
+    encoder.layer_norm.register_forward_hook(
+        lambda m, i, o: shapes.append(
+            (f"out of layer {len(encoder.layers)}", i[0].shape)
+        )
+    ),
+]
+with torch.no_grad():
+    encoded = encoder(features).last_hidden_state
+for hook in hooks:
+    hook.remove()
+
+print(f"{'log-mel input':35s} {tuple(features.shape)}  (batch, buckets, frames)")
+for name, shape in shapes:
+    print(f"{name:35s} {tuple(shape)}")
+print(f"{'encoder output':35s} {tuple(encoded.shape)}  (batch, positions, vector)")
+print(f"one encoder position = {30 / encoded.shape[1] * 1000:.0f} ms of audio")
+print(
+    f"position vectors: {tuple(encoder.embed_positions.weight.shape)}, one per encoder position"
+)
+
+# %% task 3: look at the 1500 encoder vectors: which are my voice, which are padding, and how alike are they?
+states = encoded[0].numpy()
+voice_states = int(np.ceil(len(y) / HOP / 2))
+print(
+    f"my voice: {len(y) / TARGET_SR:.2f} s -> {voice_states} of {len(states)} positions"
+)
+SHOW = 150
+unit = states[:SHOW] / np.linalg.norm(states[:SHOW], axis=1, keepdims=True)
+similarity = unit @ unit.T
+print(
+    f"similarity voice vs voice: {similarity[:voice_states, :voice_states].mean():.2f}"
+)
+print(
+    f"similarity padding vs padding: {similarity[voice_states:, voice_states:].mean():.2f}"
+)
+print(
+    f"similarity voice vs padding: {similarity[:voice_states, voice_states:].mean():.2f}"
+)
+
+fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+img = axes[0].imshow(
+    states[:SHOW, :100].T,
+    aspect="auto",
+    origin="lower",
+    cmap="coolwarm",
+    vmin=-2,
+    vmax=2,
+)
+axes[0].axvline(voice_states, color="black")
+axes[0].set_xlabel("encoder position (20 ms each)")
+axes[0].set_ylabel("first 100 of 768 numbers")
+axes[0].set_title(f"first {SHOW} encoder vectors (black line = end of my voice)")
+fig.colorbar(img, ax=axes[0])
+img = axes[1].imshow(similarity, origin="lower", cmap="viridis")
+axes[1].axvline(voice_states, color="red")
+axes[1].axhline(voice_states, color="red")
+axes[1].set_xlabel("encoder position")
+axes[1].set_ylabel("encoder position")
+axes[1].set_title("cosine similarity between encoder vectors")
+fig.colorbar(img, ax=axes[1])
+fig.tight_layout()
+plt.show()
+
+# %% task 4: one decoder pass with the start tokens: follow the shapes from token IDs to logits
+start_ids = processor.tokenizer.convert_tokens_to_ids(
+    ["<|startoftranscript|>", "<|fr|>", "<|transcribe|>", "<|notimestamps|>"]
+)
+decoder_input = torch.tensor([start_ids])
+with torch.no_grad():
+    token_vectors = decoder.embed_tokens(decoder_input)
+    decoded = decoder(
+        input_ids=decoder_input, encoder_hidden_states=encoded
+    ).last_hidden_state
+    logits = model.proj_out(decoded)
+
+print(f"{'token IDs':25s} {tuple(decoder_input.shape)}  {start_ids}")
+print(f"{'token vectors':25s} {tuple(token_vectors.shape)}")
+print(f"{'encoder output (memory)':25s} {tuple(encoded.shape)}")
+print(f"{'decoder output':25s} {tuple(decoded.shape)}")
+print(
+    f"{'logits':25s} {tuple(logits.shape)}  one score per vocabulary token, for each position"
+)
+print(
+    f"proj_out shares its weights with the token embeddings: {model.proj_out.weight.data_ptr() == decoder.embed_tokens.weight.data_ptr()}"
+)
+top = torch.topk(logits[0, -1].softmax(-1), 5)
+print("most likely first word token:")
+for p, i in zip(top.values, top.indices):
+    print(f"  {processor.tokenizer.decode([int(i)])!r:15s} {p:.3f}")
+
+# %% task 5: cross-attention: for each token Whisper writes, which part of my audio does it look at?
+y = speech16[("me", "comment ça va")]
+voice_states = int(np.ceil(len(y) / HOP / 2))
+features = processor(y, sampling_rate=TARGET_SR, return_tensors="pt").input_features
+with torch.no_grad():
+    generated = model.generate(features, language="fr", task="transcribe")
+    full = torch.cat([decoder_input, generated], dim=1)
+    out = model(input_features=features, decoder_input_ids=full, output_attentions=True)
+tokens = [processor.tokenizer.decode([int(i)]) for i in full[0]]
+print(f"generate returned: {generated[0].tolist()} (the start tokens are not included)")
+print(
+    f"transcript: {processor.tokenizer.decode(generated[0], skip_special_tokens=True)!r}"
+)
+print(
+    f"cross-attention: {len(out.cross_attentions)} layers x {tuple(out.cross_attentions[0].shape)} (batch, heads, tokens, encoder positions)"
+)
+
+alignment_heads = model.generation_config.alignment_heads
+print(f"alignment heads (layer, head): {alignment_heads}")
+cross = (
+    torch.stack(
+        [out.cross_attentions[layer][0, head] for layer, head in alignment_heads]
+    )
+    .mean(0)
+    .numpy()
+)
+predicted = tokens[1:]
+cross = cross[:-1]
+for token, row in zip(predicted, cross):
+    print(
+        f"predicting {token!r:22s} {row[:voice_states].sum():5.1%} on my voice, most at {row[:voice_states].argmax() * 0.02:.2f} s"
+    )
+
+LOOK = voice_states + 20
+fig, ax = plt.subplots(figsize=(12, 5))
+img = ax.imshow(
+    cross[:, :LOOK],
+    aspect="auto",
+    cmap="magma",
+    extent=[0, LOOK * 0.02, len(predicted) - 0.5, -0.5],
+)
+ax.axvline(voice_states * 0.02, color="cyan")
+ax.set_yticks(range(len(predicted)))
+ax.set_yticklabels([f"predicting {t}" for t in predicted])
+ax.set_xlabel("time in my audio (s)")
+ax.set_title("cross-attention of the alignment heads (cyan = end of my voice)")
+fig.colorbar(img, ax=ax)
+fig.tight_layout()
+plt.show()
+
+# %% task 6: observations
+# 1. Whisper is a seq2seq translation model whose source "sentence" is sound. It was trained on about
+#    680,000 hours of audio paired with transcripts, only to predict the next text token. Nobody told it what
+#    "a" or "bonjour" looks like; it learned sound patterns, words and French on its own.
+# 2. Vocabulary is text only: 50,257 BPE pieces plus about 1,600 special tokens (languages, tasks, timestamps).
+#    The audio side never becomes tokens; it stays as vectors.
+# 3. Flow: 16 kHz audio -> log-mel 80 x 3000 (padded to 30 s) -> conv1, conv2 (3000 -> 1500) + positions
+#    -> 12 encoder layers -> 1500 vectors of 768, one per 20 ms. This is like BERT's last layer:
+#    each vector is its 20 ms seen in the light of the whole clip. No text yet.
+# 4. Decoder: starts from <|startoftranscript|><|fr|><|transcribe|><|notimestamps|>, and at every step
+#    looks at the tokens so far (self-attention) and at the 1500 sound vectors (cross-attention),
+#    then gives logits over 51,865 tokens. Pick one, append it, repeat until <|endoftext|>.
+#    Text first exists at the logits; there is no single "conversion" step.
+# 5. Shapes on my bonjour: (1, 80, 3000) -> (1, 768, 3000) -> (1, 768, 1500) -> (1, 1500, 768).
+#    My 0.83 s is the first 42 of 1500 vectors; the rest is padding.
+# 6. Task 3: neighbouring voice vectors are alike (sound changes slowly), padding vectors are alike,
+#    voice vs padding are not (0.19): the encoder separates speech from silence. A few numbers in every
+#    vector are always large (horizontal stripes), which is common in transformers.
+# 7. Task 4: logits are (1, 4, 51865), a next-token guess at every position. The last one is the first word:
+#    Bonjour 53%, Bon 24%, bon 19%. The output layer reuses the token embedding matrix (tied weights, like GPT-2).
+# 8. Task 5: output_attentions=True only copies the attention weights out; nothing in the model changes.
+#    The 10 alignment heads (layers 5, 8, 9, 10, counted from 0) follow time: predicting Comment looks at
+#    0.00 s, ça at 0.34 s (my ç was 0.28-0.33 s), va at 0.52 s, ? at 0.68 s. Averaging all 144 heads blurs this.
+# 9. The decoder is also a French language model, so it can write the right word for a badly said one.
+#    That is why pronunciation feedback needs a phoneme model (ML-5), not just Whisper.
+#
 # %% Block 7 - Run Whisper on the french clip
-# look at the special tokens: <|startoftranscript|><|fr|><|transcribe|>
-# look at the token IDs and the logits at each decoding step
+# Notes:
+# 1. Special tokens steer the decoder: <|startoftranscript|>, then a language (<|fr|>), then a job
+#    (<|transcribe|> or <|translate|>), then <|notimestamps|> or a first timestamp like <|0.00|>.
+#    They are ordinary vocabulary entries; the model learned what they mean from training.
+# 2. If the language is left out, the decoder predicts it: language detection is just the first decoding step.
+# 3. Each decoding step gives logits over all 51865 tokens. Softmax turns them into probabilities;
+#    greedy decoding takes the top one, appends it, and runs again until <|endoftext|>.
+#
+# Tasks:
+# 1. the special tokens: print their IDs, and split "Bonjour, comment ça va ?" into BPE pieces
+# 2. language detection on all four clips: score only the 99 language tokens after <|startoftranscript|>
+# 3. greedy decoding by hand on my "comment ça va": at every step print the chosen token, its probability
+#    and the runners-up; check it matches model.generate
+# 4. all four clips with generate: transcript plus the probability of each token
+# 5. timestamps: generate with return_timestamps=True and look at the raw tokens
+# 6. change the control tokens on my "comment ça va": force <|en|>, and ask for <|translate|>
+# 7. write observations
+#
+# %% task 1: the special tokens: print their IDs, and split "Bonjour, comment ça va ?" into BPE pieces
+tokenizer = processor.tokenizer
+special = [
+    "<|endoftext|>",
+    "<|startoftranscript|>",
+    "<|fr|>",
+    "<|en|>",
+    "<|translate|>",
+    "<|transcribe|>",
+    "<|notimestamps|>",
+    "<|0.00|>",
+    "<|0.02|>",
+    "<|30.00|>",
+]
+for name in special:
+    print(f"{name:24s} {tokenizer.convert_tokens_to_ids(name)}")
+
+language_ids = list(
+    range(
+        tokenizer.convert_tokens_to_ids("<|en|>"),
+        tokenizer.convert_tokens_to_ids("<|translate|>"),
+    )
+)
+language_tokens = tokenizer.convert_ids_to_tokens(language_ids)
+print(
+    f"\n{len(language_tokens)} language tokens, from {language_tokens[0]} to {language_tokens[-1]}"
+)
+print(f"text pieces: IDs 0 to {tokenizer.convert_tokens_to_ids('<|endoftext|>') - 1}")
+
+sentence = " Bonjour, comment ça va ?"
+ids = tokenizer.encode(sentence, add_special_tokens=False)
+print(f"\n{sentence!r} -> {len(ids)} tokens")
+for i in ids:
+    print(f"  {i:6d} {tokenizer.decode([i])!r}")
+
+# %% task 2: language detection on all four clips: score only the 99 language tokens after <|startoftranscript|>
+sot = torch.tensor([[tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]])
+for key, clip in speech16.items():
+    clip_features = processor(
+        clip, sampling_rate=TARGET_SR, return_tensors="pt"
+    ).input_features
+    with torch.no_grad():
+        first_logits = model(
+            input_features=clip_features, decoder_input_ids=sot
+        ).logits[0, -1]
+    language_probs = first_logits[language_ids].softmax(-1)
+    top = torch.topk(language_probs, 3)
+    guesses = ", ".join(
+        f"{language_tokens[int(i)]} {p:.1%}" for p, i in zip(top.values, top.indices)
+    )
+    print(f"{key[0]:4s} {key[1]:15s} {guesses}")
+
+# %% task 3: greedy decoding by hand on my "comment ça va"
+y = speech16[("me", "comment ça va")]
+features = processor(y, sampling_rate=TARGET_SR, return_tensors="pt").input_features
+end_id = tokenizer.convert_tokens_to_ids("<|endoftext|>")
+with torch.no_grad():
+    memory = encoder(features).last_hidden_state
+    ids = list(start_ids)
+    step = 0
+    while ids[-1] != end_id and len(ids) < 40:
+        step += 1
+        hidden = decoder(
+            input_ids=torch.tensor([ids]), encoder_hidden_states=memory
+        ).last_hidden_state
+        probs = model.proj_out(hidden[0, -1]).softmax(-1)
+        top = torch.topk(probs, 4)
+        chosen = int(top.indices[0])
+        others = ", ".join(
+            f"{tokenizer.decode([int(i)])!r} {p:.3f}"
+            for p, i in zip(top.values[1:], top.indices[1:])
+        )
+        print(
+            f"step {step}: {tokenizer.decode([chosen])!r:18s} {top.values[0]:.3f}   runners-up: {others}"
+        )
+        ids.append(chosen)
+
+by_hand = tokenizer.decode(ids, skip_special_tokens=True)
+with torch.no_grad():
+    from_generate = tokenizer.decode(
+        model.generate(features, language="fr", task="transcribe")[0],
+        skip_special_tokens=True,
+    )
+print(f"\nby hand:       {by_hand!r}")
+print(f"model.generate: {from_generate!r}")
+
+# %% task 4: all four clips with generate: transcript plus the probability of each token
+for key, clip in speech16.items():
+    clip_features = processor(
+        clip, sampling_rate=TARGET_SR, return_tensors="pt"
+    ).input_features
+    with torch.no_grad():
+        result = model.generate(
+            clip_features,
+            language="fr",
+            task="transcribe",
+            return_dict_in_generate=True,
+            output_logits=True,
+        )
+    pieces = []
+    new_tokens = result.sequences[0][-len(result.logits) :]
+    for token_id, step_logits in zip(new_tokens, result.logits):
+        p = step_logits[0].softmax(-1)[token_id]
+        pieces.append(f"{tokenizer.decode([int(token_id)])!r} {p:.2f}")
+    print(f"{key[0]:4s} {key[1]:15s} {' | '.join(pieces)}")
+
+# %% task 5: timestamps: generate with return_timestamps=True and look at the raw tokens
+with torch.no_grad():
+    timed = model.generate(
+        features, language="fr", task="transcribe", return_timestamps=True
+    )
+print("token IDs:", timed[0].tolist())
+print(
+    "tokens:",
+    [tokenizer.decode([i], decode_with_timestamps=True) for i in timed[0].tolist()],
+)
+print(
+    "decoded with timestamps:", tokenizer.decode(timed[0], decode_with_timestamps=True)
+)
+print(f"my clip is {len(y) / TARGET_SR:.2f} s long")
+
+# %% task 6: change the control tokens on my "comment ça va": force <|en|>, and ask for <|translate|>
+for language, task in [
+    ("fr", "transcribe"),
+    ("en", "transcribe"),
+    ("fr", "translate"),
+    ("ru", "transcribe"),
+]:
+    with torch.no_grad():
+        out_ids = model.generate(features, language=language, task=task)
+    print(
+        f"<|{language}|> <|{task}|>: {tokenizer.decode(out_ids[0], skip_special_tokens=True)!r}"
+    )
+
+# %% task 7: write observations
+# task 1 uses only the tokenizer, no model: it prints the special token IDs and cuts a sentence into vocabulary pieces.
+# " Bonjour, comment ça va ?" became 6 tokens: common French words are one token each. The tokenizer never hears
+# audio, it only handles text. But because a whole word like " Bonjour" is one token, the decoder can write it in
+# one step, which helps it snap a so-so pronunciation onto the right word (the autocorrection problem).
+#
+# task 2 gives the decoder only <|startoftranscript|> and looks at its first guess, scoring only the 99 language tokens.
+# Reference: 76% and 99% French. Me: 2.2% and 0.2% French; top guesses English 48% (bonjour) and Spanish 93%
+# (comment ça va). Beginners really need the <|fr|> tag, otherwise the model writes the sound as if it were
+# another language (task 6 shows what that looks like) and the score would be wrong.
+#
+# task 3 is autoregressive generation by hand: the whole clip goes through the encoder once, then the loop is over
+# tokens: run the decoder on the tokens so far, take the most likely next one, append it, repeat until <|endoftext|>.
+# The unsure step was step 1: Comment 0.39 vs comment 0.10 vs Comme 0.10 (Comment and Comme sound alike, and a
+# capital letter has no sound). ça was 0.84, va 0.997. It gets more sure with more tokens because the decoder is a
+# French language model: after "Comment ça", "va" is almost certain. Same text as model.generate.
+#
+# task 4 is the same greedy decoding with model.generate on all four clips, printing how sure it was of each token.
+# The reference got higher confidence: Bonjour 0.89 vs mine 0.53, Comment 0.82 vs mine 0.39.
+# This is the token confidence method in issue #18 (ML-3), a candidate for drill scoring.
+#
+# task 5 lets Whisper write time tokens instead of <|notimestamps|>. It wrote <|0.00|> Comment ça va ?<|0.72|>:
+# the speech starts at 0.00 s and ends at 0.72 s, and my clip is 0.74 s long, so it is right to within 20 ms
+# (one timestamp step, the same as one encoder position). Timestamps are just tokens in the vocabulary
+# (<|0.00|> to <|30.00|>, IDs 50364 to 51864), which the decoder predicts like words. This is how Whisper
+# knows where a sentence ends inside a 30 s window, and how long audio is cut into windows.
+#
+# task 6 just seeing how the modle performs on different tags
+# <|fr|> <|transcribe|> -> "Comment ça va ?" (right)
+# <|en|> <|transcribe|> -> "How do you know?" (it must write English words for French sound, so it makes something up)
+# <|fr|> <|translate|>  -> "How are you?" (a correct translation into English)
+# <|ru|> <|transcribe|> -> "Как и с вами." (Russian words that roughly sound like what I said)
+# The same audio gives completely different text depending on the prefix tokens. They work like a prompt for an
+# LLM: they tell the decoder which language and which job. A wrong language tag doesn't fail loudly, it
+# confidently writes wrong text, so the app must set <|fr|> and <|transcribe|> itself.
+#
 # %% Block 8 - Notes: Whisper vs NLP seq2seq
-# the decoder predicts one token at a time from earlier tokens and attends to the encoder
-# greedy vs beam search
-# forced prefix tokens
+# Tasks:
+# 1. notes: how is Whisper's decoder the same as an NLP translation decoder (T5, BART, the original transformer)?
+#    Think about: self-attention over earlier tokens, cross-attention to the encoder, how it's trained
+#    (teacher forcing) vs how it's run (one token at a time). What is the one big difference in what it attends to?
+#    And two smaller ones: padding with no attention mask, and prefix tokens that choose the language and the job.
+# 2. greedy vs beam search on all four clips
+# 3. forced prefix (teacher forcing) to score a sentence I expected the learner to say
+# 4. final notes: the three most important things I learned in ML-0, and one way each matters for the app
+#
+# Fill in the lines marked "= ...". Each one has a hint above it.
+#
+# %% task 1: notes, Whisper's decoder vs an NLP translation decoder
+#
+# %% task 2: greedy vs beam search on all four clips
+# Greedy keeps only the single best token at each step. Beam search keeps the 5 best partial sentences at each
+# step, and at the end returns the finished one with the best total score. It can recover when the best first
+# token leads somewhere bad, at the cost of about 5x the decoder work.
+# Predict first: on clips this short, will beam search change any transcript?
+for key, clip in speech16.items():
+    clip_features = processor(
+        clip, sampling_rate=TARGET_SR, return_tensors="pt"
+    ).input_features
+    with torch.no_grad():
+        greedy = model.generate(clip_features, language="fr", task="transcribe")
+        # same call as greedy, plus the one argument that turns on beam search with 5 beams
+        beam = model.generate(
+            clip_features, language="fr", task="transcribe", num_beans=5
+        )
+    greedy_text = tokenizer.decode(greedy[0], skip_special_tokens=True)
+    beam_text = tokenizer.decode(beam[0], skip_special_tokens=True)
+    print(
+        f"{key[0]:4s} {key[1]:15s} greedy {greedy_text!r:20s} beam {beam_text!r:20s} same: {greedy_text == beam_text}"
+    )
+
+
+# %% task 3: forced prefix (teacher forcing) to score a sentence I expected the learner to say
+# Idea: don't let Whisper choose the words. Give it the start tokens + the expected sentence in one pass, and read
+# how likely it finds each expected token given the audio. This is the teacher-forced likelihood method in #18.
+# Predict first: of the three tries below, which gets the highest average, and which the lowest?
+def score_sentence(clip, sentence):
+    """
+    How likely Whisper finds each token of a sentence, given a clip.
+
+    :param clip: 16 kHz audio
+    :param sentence: the expected text, starting with a space, like " Comment ça va ?"
+    :return: the sentence's token IDs (ending with <|endoftext|>) and one log-probability per token
+    """
+    clip_features = processor(
+        clip, sampling_rate=TARGET_SR, return_tensors="pt"
+    ).input_features
+    expected_ids = tokenizer.encode(sentence, add_special_tokens=False) + [end_id]
+    # the decoder input: the 4 start tokens followed by the expected tokens, as a (1, n) tensor
+    decoder_input_ids = ...
+    with torch.no_grad():
+        logits = model(
+            input_features=clip_features, decoder_input_ids=decoder_input_ids
+        ).logits
+    # turn the (n, 51865) scores into log-probabilities over the vocabulary (torch.log_softmax, last dimension)
+    log_probs = ...
+    # keep only the rows that predict an expected token: row i predicts token i + 1, so start one row before
+    # the first expected token and drop the last row. Expect len(expected_ids) rows.
+    predicting_expected = ...
+    # from each row, pick the log-probability of the token that was expected (.gather on dimension 1)
+    token_log_probs = ...
+    return expected_ids, token_log_probs
+
+
+tries = [
+    (("me", "comment ça va"), " Comment ça va ?"),
+    (("me", "comment ça va"), " Comment allez-vous ?"),
+    (("ref", "comment ça va"), " Comment ça va ?"),
+]
+for key, sentence in tries:
+    expected_ids, token_log_probs = score_sentence(speech16[key], sentence)
+    pieces = " | ".join(
+        f"{tokenizer.decode([i])!r} {lp:.2f}"
+        for i, lp in zip(expected_ids, token_log_probs)
+    )
+    print(
+        f"{key[0]:4s} said {key[1]!r}, scored against {sentence!r}: average {token_log_probs.mean():.3f}"
+    )
+    print(f"     {pieces}")
+
+# %% task 4: final notes, the three most important things I learned in ML-0, and how each matters for the app
+#
