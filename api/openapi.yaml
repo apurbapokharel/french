@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: French local AI server
-  version: 1.0.0
+  version: 1.1.0
   license:
     name: MIT
     identifier: MIT
@@ -19,18 +19,65 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+  /v1/transcribe:
+    post:
+      operationId: transcribe
+      summary: Transcribe a French recording
+      description: >
+        The request body is the recording itself. Its Content-Type names the format the browser
+        recorded (for example audio/webm, audio/mp4 or audio/wav); any audio type the server can
+        decode is accepted. The audio is decoded to 16 kHz mono and transcribed as French.
+        Recordings longer than 30 seconds are rejected.
+      requestBody:
+        required: true
+        content:
+          audio/*:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The transcript of the recording
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transcription"
+        "400":
+          description: The recording could not be decoded (code audio_decode_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The recording is longer than 30 seconds (code audio_too_long)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Transcription failed inside the serving engine (code engine_error)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The model is still loading or failed to load (code model_not_ready)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   schemas:
     Health:
       type: object
-      required: [server_version, api_version, engine, model, ready]
+      required: [server_version, api_version, engine, model, ready, status, error]
       properties:
         server_version:
           type: string
           examples: ["0.1.0"]
         api_version:
           type: string
-          examples: ["1.0.0"]
+          examples: ["1.1.0"]
         engine:
           type: ["string", "null"]
           description: Active serving engine, or null when none is loaded
@@ -40,3 +87,74 @@ components:
         ready:
           type: boolean
           description: True when a model is loaded and the server can accept transcription requests
+        status:
+          type: string
+          enum: [loading, ready, error]
+          description: >
+            loading while the model downloads or loads, ready once transcription requests are
+            accepted, error when loading failed
+        error:
+          type: ["string", "null"]
+          description: Short description of why loading failed when status is error, otherwise null
+    Transcription:
+      type: object
+      required: [text, words, audio_seconds, model, engine, processing_ms]
+      properties:
+        text:
+          type: string
+          description: The full transcript
+          examples: [" Comment allez-vous ?"]
+        words:
+          type: array
+          description: The transcript word by word, in order; empty when the engine gives no word timings
+          items:
+            $ref: "#/components/schemas/Word"
+        audio_seconds:
+          type: number
+          description: Length of the decoded recording in seconds
+          examples: [1.83]
+        model:
+          type: string
+          examples: ["small"]
+        engine:
+          type: string
+          examples: ["faster-whisper"]
+        processing_ms:
+          type: integer
+          description: Time from receiving the request to having the transcript, in milliseconds
+          examples: [640]
+    Word:
+      type: object
+      required: [word, start, end, probability]
+      properties:
+        word:
+          type: string
+          description: The word as the model wrote it, including a leading space or punctuation
+          examples: [" Comment"]
+        start:
+          type: number
+          description: Start time in seconds from the beginning of the recording
+          examples: [0.32]
+        end:
+          type: number
+          description: End time in seconds from the beginning of the recording
+          examples: [0.71]
+        probability:
+          type: ["number", "null"]
+          minimum: 0
+          maximum: 1
+          description: >
+            How confident the model is in the word it chose (free decoding), or null when the
+            engine does not report it
+          examples: [0.39]
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [audio_decode_failed, audio_too_long, model_not_ready, engine_error]
+          description: Machine-readable error code; clients act on this
+        message:
+          type: string
+          description: Human-readable detail for logs; clients do not show it as-is

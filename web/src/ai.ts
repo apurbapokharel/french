@@ -1,8 +1,14 @@
 import type { components } from "./api/schema";
 
 export type Health = components["schemas"]["Health"];
+export type HealthStatus = Health["status"];
+export type Transcription = components["schemas"]["Transcription"];
+export type TranscribedWord = components["schemas"]["Word"];
+export type ApiErrorCode = components["schemas"]["Error"]["code"];
 
 export const AI_BASE_URL = "http://127.0.0.1:8765";
+
+const TRANSCRIBE_TIMEOUT_MS = 60000;
 
 /**
  * Ask the local AI server for its health.
@@ -19,5 +25,48 @@ export async function fetchHealth(timeoutMs = 2000): Promise<Health | null> {
     return (await res.json()) as Health;
   } catch {
     return null;
+  }
+}
+
+/**
+ * The server's loading state, also for servers older than API 1.1.0, which only report ready.
+ *
+ * @param health a health response
+ * @returns loading, ready or error
+ */
+export function healthStatus(health: Health): HealthStatus {
+  return health.status ?? (health.ready ? "ready" : "loading");
+}
+
+export type TranscribeResult =
+  | { ok: true; transcription: Transcription }
+  | { ok: false; code: ApiErrorCode | "server_unreachable" | "unexpected_response" };
+
+/**
+ * Send a recording to the local AI server and get back what it heard.
+ *
+ * @param audio the recording; its type becomes the request's Content-Type
+ * @returns the transcription, or an error code: one of the server's codes, server_unreachable when the
+ *   request failed or timed out, or unexpected_response when the server answered with something else
+ */
+export async function transcribe(audio: Blob): Promise<TranscribeResult> {
+  let res: Response;
+  try {
+    res = await fetch(`${AI_BASE_URL}/v1/transcribe`, {
+      method: "POST",
+      headers: { "Content-Type": audio.type || "application/octet-stream" },
+      body: audio,
+      signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, code: "server_unreachable" };
+  }
+  try {
+    const body = await res.json();
+    if (res.ok) return { ok: true, transcription: body as Transcription };
+    const code = (body as Partial<components["schemas"]["Error"]>).code;
+    return { ok: false, code: code ?? "unexpected_response" };
+  } catch {
+    return { ok: false, code: "unexpected_response" };
   }
 }

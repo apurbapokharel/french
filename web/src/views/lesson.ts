@@ -1,6 +1,7 @@
 import { fill, h } from "../dom";
 import { allLessons, canDoSentence, reportMistakeUrl, unitByNumber, type Lesson } from "../content";
 import type { Phrase } from "../content/types/lesson";
+import { drillSection } from "../drills";
 import { exerciseCard, lessonSlots, shuffle, type ExerciseSlot } from "../exercises";
 import { addLessonCards, exerciseResult, isCompleted, progressSaved, setCompleted } from "../progress";
 import { speak, stopSpeaking } from "../speech";
@@ -204,6 +205,7 @@ export function lessonView(lesson: Lesson): HTMLElement {
     vocabularySection(lesson),
     pointSection(`Grammar: ${lesson.grammar.title}`, lesson.grammar),
     pointSection(`Pronunciation: ${lesson.pronunciation.sound}`, lesson.pronunciation),
+    drillSection(lesson),
     exerciseSection(
       "Practice",
       "Each answer is checked straight away. Typed answers count even without accents, but look at the spelling shown.",

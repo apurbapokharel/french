@@ -1,0 +1,198 @@
+import { fill, h } from "./dom";
+import type { Lesson } from "./content";
+import type { Phrase } from "./content/types/lesson";
+import { fetchHealth, healthStatus, transcribe, type TranscribeResult, type TranscribedWord } from "./ai";
+import { pageSignal } from "./page";
+import { recordingSupported, startRecording, type RecorderError, type Recording } from "./recorder";
+import { stopSpeaking } from "./speech";
+import { frenchItem } from "./ui";
+
+const MAX_RECORDING_MS = 20000;
+const SETUP_HREF = "#/setup";
+
+let active: { recording: Recording; reset: () => void } | null = null;
+
+const ERROR_TEXT: Record<Exclude<TranscribeResult, { ok: true }>["code"] | RecorderError, string> = {
+  audio_decode_failed: "The local AI couldn't read the recording. Try recording again.",
+  audio_too_long: "That recording was too long. Keep it under 30 seconds.",
+  model_not_ready: "The local AI is still loading its speech model. Try again in a moment.",
+  engine_error: "Something went wrong inside the local AI. Try again, or restart french-ai serve.",
+  server_unreachable: "Couldn't reach the local AI. Check that french-ai serve is still running.",
+  unexpected_response: "The local AI sent an answer this page doesn't understand. Update it to the latest version.",
+  unsupported: "This browser can't record audio. Try a recent Chrome or Safari.",
+  mic_denied: "Microphone access is blocked. Allow it for this site in the browser's settings, then try again.",
+  mic_unavailable: "No microphone could be opened. Check that one is connected and not used by another app.",
+};
+
+function confidenceClass(probability: number | null): string {
+  if (probability === null) return "word";
+  if (probability >= 0.8) return "word high";
+  if (probability >= 0.5) return "word mid";
+  return "word low";
+}
+
+function heardWord(word: TranscribedWord): HTMLElement {
+  const title =
+    word.probability === null ? undefined : `The AI is ${Math.round(word.probability * 100)}% sure of this word`;
+  return h("span", { class: confidenceClass(word.probability), title }, word.word);
+}
+
+function heardView(result: Extract<TranscribeResult, { ok: true }>["transcription"]): HTMLElement {
+  const text = result.text.trim();
+  const words = result.words.length > 0 ? result.words.map(heardWord) : [text];
+  return h(
+    "div",
+    { class: "heard" },
+    h("p", {}, h("span", { class: "muted" }, "The AI heard: "), text ? h("span", { lang: "fr" }, ...words) : h("em", {}, "nothing")),
+    h(
+      "p",
+      { class: "muted small" },
+      `${result.model} on ${result.engine} · ${(result.processing_ms / 1000).toFixed(1)} s for ${result.audio_seconds.toFixed(1)} s of audio`,
+    ),
+  );
+}
+
+function drillRow(drill: Phrase): HTMLElement {
+  const output = h("div", { class: "drill-output", "aria-live": "polite" });
+  const button = h("button", { type: "button", class: "record" }, "● Record");
+  let state: "idle" | "starting" | "recording" | "sending" = "idle";
+
+  const reset = () => {
+    state = "idle";
+    button.textContent = "● Record";
+    button.disabled = false;
+    button.classList.remove("recording");
+  };
+
+  const send = async (audio: Blob) => {
+    state = "sending";
+    button.disabled = true;
+    button.textContent = "Listening…";
+    button.classList.remove("recording");
+    fill(output, h("p", { class: "muted" }, "The local AI is working out what you said…"));
+    const result = await transcribe(audio);
+    if (pageSignal().aborted) return;
+    fill(output, result.ok ? heardView(result.transcription) : h("p", { class: "notice" }, ERROR_TEXT[result.code]));
+    reset();
+  };
+
+  button.addEventListener("click", async () => {
+    if (state === "recording" && active) {
+      const { recording } = active;
+      active = null;
+      await send(await recording.stop());
+      return;
+    }
+    if (state !== "idle") return;
+    if (active) {
+      active.recording.cancel();
+      active.reset();
+      active = null;
+    }
+    stopSpeaking();
+    state = "starting";
+    button.disabled = true;
+    const recording = await startRecording(MAX_RECORDING_MS, (audio) => {
+      if (active?.recording !== recording) return;
+      active = null;
+      send(audio);
+    });
+    if (typeof recording === "string") {
+      fill(output, h("p", { class: "notice" }, ERROR_TEXT[recording]));
+      reset();
+      return;
+    }
+    if (pageSignal().aborted) {
+      recording.cancel();
+      return;
+    }
+    active = { recording, reset };
+    state = "recording";
+    button.disabled = false;
+    button.textContent = "■ Stop";
+    button.classList.add("recording");
+    fill(output, h("p", { class: "muted" }, "Recording… say the sentence, then press Stop."));
+  });
+
+  return h(
+    "li",
+    { class: "drill" },
+    frenchItem(drill.fr, drill.uncertain),
+    h("span", { class: "en" }, drill.en),
+    h("div", { class: "drill-actions" }, button),
+    output,
+  );
+}
+
+function serverNotice(): HTMLElement {
+  const notice = h("div", { class: "drill-server", role: "status" }, h("p", { class: "muted" }, "Checking the local AI…"));
+  fetchHealth().then((health) => {
+    if (pageSignal().aborted) return;
+    if (!health) {
+      fill(
+        notice,
+        h(
+          "p",
+          { class: "notice" },
+          "Speaking drills need the local AI, a small program you run on your own computer so your voice never leaves it. It isn't running right now. ",
+          h("a", { href: SETUP_HREF }, "Set it up"),
+          ". You can still listen to every sentence and say it out loud.",
+        ),
+      );
+      return;
+    }
+    const status = healthStatus(health);
+    if (status === "loading") {
+      fill(
+        notice,
+        h(
+          "p",
+          { class: "notice" },
+          "The local AI is running but still loading its speech model. The first start downloads it once (about 480 MB).",
+        ),
+      );
+    } else if (status === "error") {
+      fill(
+        notice,
+        h(
+          "p",
+          { class: "notice" },
+          `The local AI couldn't load its speech model${health.error ? `: ${health.error}` : ""}. Restart french-ai serve, and check your internet connection if this is its first start. `,
+          h("a", { href: SETUP_HREF }, "Setup help"),
+        ),
+      );
+    } else {
+      fill(notice);
+    }
+  });
+  return notice;
+}
+
+/**
+ * The repeat-after-me drills of a lesson: listen to each sentence, record it, and see what the local AI heard.
+ *
+ * @param lesson the lesson whose drills to show
+ * @returns the section element
+ */
+export function drillSection(lesson: Lesson): HTMLElement {
+  pageSignal().addEventListener(
+    "abort",
+    () => {
+      active?.recording.cancel();
+      active = null;
+    },
+    { once: true },
+  );
+  return h(
+    "section",
+    { class: "drills" },
+    h("h3", {}, "Speak"),
+    h(
+      "p",
+      { class: "muted" },
+      "Listen to a sentence, press Record, say it, then press Stop. The local AI shows what it heard. Your recording is processed only on your computer and is never saved.",
+    ),
+    recordingSupported ? serverNotice() : h("p", { class: "notice" }, ERROR_TEXT.unsupported),
+    h("ol", { class: "drill-list" }, ...lesson.drills.map(drillRow)),
+  );
+}

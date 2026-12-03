@@ -4,7 +4,6 @@ import os
 import uvicorn
 
 from french_ai import DEFAULT_HOST, DEFAULT_PORT
-from french_ai.server import create_app
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -22,7 +21,18 @@ def main(argv: list[str] | None = None) -> None:
         default=int(os.environ.get("FRENCH_AI_PORT", DEFAULT_PORT)),
         help=f"port to listen on (default {DEFAULT_PORT}, or FRENCH_AI_PORT)",
     )
+    serve.add_argument(
+        "--reload",
+        action="store_true",
+        help="restart when the code changes (development)",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
-        uvicorn.run(create_app(), host=DEFAULT_HOST, port=args.port)
+        uvicorn.run(
+            "french_ai.server:create_app",
+            factory=True,
+            host=DEFAULT_HOST,
+            port=args.port,
+            reload=args.reload,
+        )

@@ -10,6 +10,7 @@ import { homeView } from "./views/home";
 import { whyView } from "./views/why";
 import { roadmapView } from "./views/roadmap";
 import { examsView } from "./views/exams";
+import { setupView } from "./views/setup";
 import { refreshDueBadge } from "./srs";
 
 function notFound(): HTMLElement {
@@ -25,6 +26,7 @@ function resolve(hash: string): { title: string; view: HTMLElement } {
   if (path === "/exams") return { title: "Exam guide", view: examsView() };
   if (path === "/progress") return { title: "Progress", view: progressView() };
   if (path === "/flashcards") return { title: "Flashcards", view: flashcardsView() };
+  if (path === "/setup") return { title: "Set up speaking practice", view: setupView() };
   const lessonMatch = path.match(/^\/lessons\/([^/]+)$/);
   const lesson = lessonMatch && lessonById(decodeURIComponent(lessonMatch[1]));
   if (lesson) return { title: `${lesson.id} ${lesson.title}`, view: lessonView(lesson) };

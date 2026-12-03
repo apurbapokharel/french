@@ -856,3 +856,71 @@ tbody th {
   white-space: nowrap;
   padding: 6px 5px;
 }
+
+a.badge {
+  text-decoration: none;
+}
+
+.badge[data-state="loading"],
+.badge[data-state="error"] {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.drill-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.drill {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.drill .en {
+  color: var(--muted);
+}
+
+button.record.recording {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+
+.heard p {
+  margin: 0.25rem 0;
+}
+
+.heard .word.high {
+  color: var(--ok-fg);
+}
+
+.heard .word.mid {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.heard .word.low {
+  background: var(--warn-bg);
+  color: var(--accent);
+  text-decoration: underline dotted;
+}
+
+.small {
+  font-size: 0.85rem;
+}
+
+pre.command {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre;
+}
