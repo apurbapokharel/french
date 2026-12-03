@@ -1,7 +1,7 @@
 import { readSetting, writeSetting } from "./storage";
 
 const KEY = "progress";
-const VERSION = 3;
+const VERSION = 4;
 
 export const M1_LESSON_COUNT = 32;
 
@@ -14,6 +14,15 @@ export interface LessonProgress {
   completedAt?: string;
   results: Record<string, ExerciseResult>;
 }
+
+export type TaskSelfCheck = "could" | "not-yet";
+
+export interface CheckpointProgress {
+  results: Record<string, ExerciseResult>;
+  task?: TaskSelfCheck;
+}
+
+export type ResultScope = { lesson: string } | { checkpoint: number };
 
 export type CardDirection = "fr-en" | "en-fr";
 
@@ -35,6 +44,7 @@ export interface Progress {
   activeDays: string[];
   cards: Record<string, Card>;
   targetExam: TargetExam;
+  checkpoints: Record<string, CheckpointProgress>;
 }
 
 type Raw = Record<string, unknown>;
@@ -43,10 +53,11 @@ const MIGRATIONS: Record<number, (data: Raw) => Raw> = {
   0: (data) => ({ ...data, version: 1, lessons: data.lessons ?? {}, activeDays: data.activeDays ?? [] }),
   1: (data) => ({ ...data, version: 2, cards: data.cards ?? {} }),
   2: (data) => ({ ...data, version: 3, targetExam: data.targetExam ?? "undecided" }),
+  3: (data) => ({ ...data, version: 4, checkpoints: data.checkpoints ?? {} }),
 };
 
 function fresh(): Progress {
-  return { version: VERSION, lessons: {}, activeDays: [], cards: {}, targetExam: "undecided" };
+  return { version: VERSION, lessons: {}, activeDays: [], cards: {}, targetExam: "undecided", checkpoints: {} };
 }
 
 function isRecord(value: unknown): value is Raw {
@@ -63,6 +74,15 @@ function isLessonProgress(value: unknown): value is LessonProgress {
     (value.completedAt === undefined || typeof value.completedAt === "string") &&
     isRecord(value.results) &&
     Object.values(value.results).every(isResult)
+  );
+}
+
+function isCheckpointProgress(value: unknown): value is CheckpointProgress {
+  return (
+    isRecord(value) &&
+    isRecord(value.results) &&
+    Object.values(value.results).every(isResult) &&
+    (value.task === undefined || value.task === "could" || value.task === "not-yet")
   );
 }
 
@@ -89,7 +109,9 @@ function isProgress(value: unknown): value is Progress {
     value.activeDays.every((day) => typeof day === "string") &&
     isRecord(value.cards) &&
     Object.values(value.cards).every(isCard) &&
-    (value.targetExam === "tef" || value.targetExam === "tcf" || value.targetExam === "undecided")
+    (value.targetExam === "tef" || value.targetExam === "tcf" || value.targetExam === "undecided") &&
+    isRecord(value.checkpoints) &&
+    Object.values(value.checkpoints).every(isCheckpointProgress)
   );
 }
 
@@ -163,6 +185,14 @@ function entry(lessonId: string): LessonProgress {
   return (state.lessons[lessonId] ??= { results: {} });
 }
 
+function checkpointEntry(unit: number): CheckpointProgress {
+  return (state.checkpoints[String(unit)] ??= { results: {} });
+}
+
+function resultsFor(scope: ResultScope): Record<string, ExerciseResult> | undefined {
+  return "lesson" in scope ? state.lessons[scope.lesson]?.results : state.checkpoints[String(scope.checkpoint)]?.results;
+}
+
 /**
  * Whether progress is being saved on this device.
  *
@@ -175,24 +205,57 @@ export function progressSaved(): boolean {
 /**
  * The stored result of one exercise.
  *
- * @param lessonId lesson id, for example "1.1"
- * @param key exercise key, for example "exercises.2" or "canDoCheck.0"
+ * @param scope the lesson or checkpoint the exercise belongs to
+ * @param key exercise key, for example "exercises.2", "canDoCheck.0" or "mixedReview.3"
  * @returns the last result, or undefined when the exercise hasn't been answered
  */
-export function exerciseResult(lessonId: string, key: string): ExerciseResult | undefined {
-  return state.lessons[lessonId]?.results[key];
+export function exerciseResult(scope: ResultScope, key: string): ExerciseResult | undefined {
+  return resultsFor(scope)?.[key];
 }
 
 /**
  * Save an exercise answer and count today as active.
  *
- * @param lessonId lesson id
+ * @param scope the lesson or checkpoint the exercise belongs to
  * @param key exercise key
  * @param correct whether the answer was correct
  */
-export function recordResult(lessonId: string, key: string, correct: boolean): void {
-  entry(lessonId).results[key] = { correct, at: new Date().toISOString() };
+export function recordResult(scope: ResultScope, key: string, correct: boolean): void {
+  const results = "lesson" in scope ? entry(scope.lesson).results : checkpointEntry(scope.checkpoint).results;
+  results[key] = { correct, at: new Date().toISOString() };
   markActive();
+  save();
+}
+
+/**
+ * A unit's saved checkpoint answers.
+ *
+ * @param unit unit number
+ * @returns the review results and task self-check, or undefined when the checkpoint hasn't been started
+ */
+export function checkpointProgress(unit: number): CheckpointProgress | undefined {
+  return state.checkpoints[String(unit)];
+}
+
+/**
+ * Save how the learner rated themselves on a checkpoint's realistic task, and count today as active.
+ *
+ * @param unit unit number
+ * @param value "could" or "not-yet"
+ */
+export function setTaskSelfCheck(unit: number, value: TaskSelfCheck): void {
+  checkpointEntry(unit).task = value;
+  markActive();
+  save();
+}
+
+/**
+ * Clear a checkpoint's answers so it can be taken again.
+ *
+ * @param unit unit number
+ */
+export function resetCheckpoint(unit: number): void {
+  delete state.checkpoints[String(unit)];
   save();
 }
 

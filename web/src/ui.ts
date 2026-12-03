@@ -63,16 +63,16 @@ export function uncertainFlag(): HTMLElement {
 }
 
 /**
- * Badge shown on lessons a fluent speaker hasn't checked.
+ * Badge shown on lessons and checkpoints a fluent speaker hasn't checked.
  *
- * @param lesson the lesson
- * @returns the badge, or null when the lesson has been reviewed
+ * @param content the lesson or checkpoint
+ * @returns the badge, or null when it has been reviewed
  */
-export function unreviewedBadge(lesson: Lesson): HTMLElement | null {
-  if (lesson.review.status !== "unreviewed") return null;
+export function unreviewedBadge(content: Pick<Lesson, "review">): HTMLElement | null {
+  if (content.review.status !== "unreviewed") return null;
   return h(
     "span",
-    { class: "badge warn", title: "A fluent French speaker hasn't checked this lesson yet. It may contain mistakes." },
+    { class: "badge warn", title: "A fluent French speaker hasn't checked this yet. It may contain mistakes." },
     "Unreviewed",
   );
 }

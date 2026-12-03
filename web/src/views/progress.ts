@@ -1,6 +1,6 @@
 import { h } from "../dom";
 import { downloadBackup, readBackup, restoreBackup } from "../backup";
-import { lessonById, unitsWithLessons } from "../content";
+import { checkpointByUnit, lessonById, unitsWithLessons, type Checkpoint } from "../content";
 import {
   completedLessonIds,
   currentProgress,
@@ -12,6 +12,24 @@ import {
   type Progress,
 } from "../progress";
 import { dueCards } from "../srs";
+import { checkpointSummary } from "./checkpoint";
+
+function checkpointRow(checkpoint: Checkpoint): HTMLElement {
+  const summary = checkpointSummary(checkpoint);
+  const toPractise = summary.lines.filter((line) => line.status === "practise").map((line) => line.lesson);
+  return h(
+    "li",
+    { class: "checkpoint-row" },
+    h("a", { href: `#/checkpoints/${checkpoint.unit}` }, `Checkpoint: ${checkpoint.title}`),
+    summary.done
+      ? h("span", { class: "badge done" }, `✓ ${summary.correct}/${summary.total} review`)
+      : summary.answered > 0 || summary.task
+        ? h("span", { class: "badge" }, "In progress")
+        : h("span", { class: "badge" }, "Not taken"),
+    summary.task && h("span", { class: "muted" }, summary.task === "could" ? "Task: I could do this" : "Task: not yet"),
+    toPractise.length > 0 && h("span", { class: "muted" }, `Practise again: ${toPractise.join(", ")}`),
+  );
+}
 
 function stat(label: string, value: string, detail?: string, link?: string): HTMLElement {
   return h(
@@ -122,6 +140,7 @@ export function progressView(): HTMLElement {
                 : h("span", { class: "badge" }, "Not completed"),
             ),
           ),
+          ...[checkpointByUnit(unit.unit)].filter((c) => c !== undefined).map(checkpointRow),
         ),
       ),
     ),

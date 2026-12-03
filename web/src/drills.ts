@@ -52,7 +52,12 @@ function heardView(result: Extract<TranscribeResult, { ok: true }>["transcriptio
   );
 }
 
-function drillRow(drill: Phrase): HTMLElement {
+/**
+ * A record button and the place where what the local AI heard appears. Only one recording runs at a time.
+ *
+ * @returns the button and the output element, for the caller to place
+ */
+export function recordControls(): { button: HTMLButtonElement; output: HTMLElement } {
   const output = h("div", { class: "drill-output", "aria-live": "polite" });
   const button = h("button", { type: "button", class: "record" }, "● Record");
   let state: "idle" | "starting" | "recording" | "sending" = "idle";
@@ -111,9 +116,14 @@ function drillRow(drill: Phrase): HTMLElement {
     button.disabled = false;
     button.textContent = "■ Stop";
     button.classList.add("recording");
-    fill(output, h("p", { class: "muted" }, "Recording… say the sentence, then press Stop."));
+    fill(output, h("p", { class: "muted" }, "Recording… speak, then press Stop."));
   });
 
+  return { button, output };
+}
+
+function drillRow(drill: Phrase): HTMLElement {
+  const { button, output } = recordControls();
   return h(
     "li",
     { class: "drill" },
@@ -124,7 +134,12 @@ function drillRow(drill: Phrase): HTMLElement {
   );
 }
 
-function serverNotice(): HTMLElement {
+/**
+ * A notice about the local AI's state, empty when it's ready. Checks the server once.
+ *
+ * @returns the notice element
+ */
+export function serverNotice(): HTMLElement {
   const notice = h("div", { class: "drill-server", role: "status" }, h("p", { class: "muted" }, "Checking the local AI…"));
   fetchHealth().then((health) => {
     if (pageSignal().aborted) return;
@@ -169,12 +184,9 @@ function serverNotice(): HTMLElement {
 }
 
 /**
- * The repeat-after-me drills of a lesson: listen to each sentence, record it, and see what the local AI heard.
- *
- * @param lesson the lesson whose drills to show
- * @returns the section element
+ * Throw away any running recording when the learner leaves the page.
  */
-export function drillSection(lesson: Lesson): HTMLElement {
+export function stopRecordingOnLeave(): void {
   pageSignal().addEventListener(
     "abort",
     () => {
@@ -183,6 +195,16 @@ export function drillSection(lesson: Lesson): HTMLElement {
     },
     { once: true },
   );
+}
+
+/**
+ * The repeat-after-me drills of a lesson: listen to each sentence, record it, and see what the local AI heard.
+ *
+ * @param lesson the lesson whose drills to show
+ * @returns the section element
+ */
+export function drillSection(lesson: Lesson): HTMLElement {
+  stopRecordingOnLeave();
   return h(
     "section",
     { class: "drills" },

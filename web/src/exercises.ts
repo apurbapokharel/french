@@ -8,10 +8,11 @@ import type {
   MultipleChoiceExercise,
   WordOrderExercise,
 } from "./content/types/lesson";
-import { exerciseResult, recordResult, type ExerciseResult } from "./progress";
+import { exerciseResult, recordResult, type ExerciseResult, type ResultScope } from "./progress";
 import { frenchItem, playButtons, uncertainFlag } from "./ui";
 
 export interface ExerciseSlot {
+  scope: ResultScope;
   lessonId: string;
   key: string;
   exercise: Exercise;
@@ -37,7 +38,7 @@ const ACCENTS = ["é", "è", "ê", "ë", "à", "â", "ù", "û", "ü", "ô", "î
  * @returns one slot per exercise, in lesson order
  */
 export function lessonSlots(lesson: Lesson, part: "exercises" | "canDoCheck"): ExerciseSlot[] {
-  return lesson[part].map((exercise, i) => ({ lessonId: lesson.id, key: `${part}.${i}`, exercise }));
+  return lesson[part].map((exercise, i) => ({ scope: { lesson: lesson.id }, lessonId: lesson.id, key: `${part}.${i}`, exercise }));
 }
 
 /**
@@ -283,22 +284,24 @@ function body(ex: Exercise, finish: Finish): Child[] {
  *
  * @param slot the exercise and where its result is stored
  * @param source optional label naming the lesson it came from
+ * @param onAnswer called after each answer is saved
  * @returns a list item that redraws itself on "Try again"
  */
-export function exerciseCard(slot: ExerciseSlot, source?: string): HTMLElement {
+export function exerciseCard(slot: ExerciseSlot, source?: string, onAnswer?: () => void): HTMLElement {
   const root = h("li", { class: "exercise" });
   const render = () => {
-    const previous = exerciseResult(slot.lessonId, slot.key);
+    const previous = exerciseResult(slot.scope, slot.key);
     const feedback = h("div", { class: "feedback", role: "status" });
     const again = h("button", { type: "button", class: "again", hidden: true, onclick: render }, "Try again");
     let answered = false;
     const finish: Finish = (correct, answer, extra) => {
       if (answered) return;
       answered = true;
-      recordResult(slot.lessonId, slot.key, correct);
+      recordResult(slot.scope, slot.key, correct);
       feedback.className = `feedback ${correct ? "right" : "wrong"}`;
       fill(feedback, h("p", { class: "verdict" }, h("strong", {}, correct ? "Correct." : "Not quite."), " ", ...answer), ...extra);
       again.hidden = false;
+      onAnswer?.();
     };
     fill(
       root,

@@ -14,7 +14,7 @@ function warmUpSlots(lesson: Lesson): ExerciseSlot[] {
     (l) => (l.unit < lesson.unit || (l.unit === lesson.unit && l.order < lesson.order)) && isCompleted(l.id),
   );
   const priority = (slot: ExerciseSlot) => {
-    const result = exerciseResult(slot.lessonId, slot.key);
+    const result = exerciseResult(slot.scope, slot.key);
     return result === undefined ? 1 : result.correct ? 2 : 0;
   };
   return shuffle(earlier.flatMap((l) => [...lessonSlots(l, "exercises"), ...lessonSlots(l, "canDoCheck")]))

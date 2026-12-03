@@ -1,0 +1,71 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "checkpoint.schema.json",
+  "title": "Checkpoint",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["unit", "title", "mixedReview", "task", "checklist", "review"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "unit": { "type": "integer", "minimum": 1, "maximum": 8 },
+    "title": { "type": "string", "minLength": 1, "description": "The realistic situation, for example Meet a new neighbour" },
+    "mixedReview": {
+      "type": "array",
+      "minItems": 4,
+      "items": { "$ref": "#/definitions/ReviewItem" },
+      "description": "Exercises mixed from across the unit"
+    },
+    "task": { "$ref": "#/definitions/Task" },
+    "checklist": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/ChecklistItem" },
+      "description": "One line per lesson of the unit, scored from that lesson's review items"
+    },
+    "review": { "$ref": "lesson.schema.json#/definitions/ReviewStatus" }
+  },
+  "definitions": {
+    "LessonId": { "type": "string", "pattern": "^[1-8]\\.[1-4]$" },
+    "ReviewItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lesson", "exercise"],
+      "properties": {
+        "lesson": { "$ref": "#/definitions/LessonId", "description": "The lesson this item checks" },
+        "exercise": { "$ref": "lesson.schema.json#/definitions/Exercise" }
+      }
+    },
+    "TaskStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instruction", "model"],
+      "properties": {
+        "heard": {
+          "$ref": "lesson.schema.json#/definitions/DialogueLine",
+          "description": "What the other person says first, played aloud"
+        },
+        "instruction": { "type": "string", "minLength": 1, "description": "What the learner does, in English" },
+        "model": { "$ref": "lesson.schema.json#/definitions/Phrase", "description": "One good answer" }
+      }
+    },
+    "Task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canDo", "setting", "steps"],
+      "properties": {
+        "canDo": { "type": "string", "minLength": 1, "description": "Completes the sentence 'You can…'" },
+        "setting": { "type": "string", "minLength": 1, "description": "The situation, in English" },
+        "steps": { "type": "array", "minItems": 2, "items": { "$ref": "#/definitions/TaskStep" } }
+      }
+    },
+    "ChecklistItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lesson", "canDo"],
+      "properties": {
+        "lesson": { "$ref": "#/definitions/LessonId" },
+        "canDo": { "type": "string", "minLength": 1, "description": "Completes the sentence 'I can…'" }
+      }
+    }
+  }
+}

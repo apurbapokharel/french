@@ -1,0 +1,129 @@
+{
+  "unit": 1,
+  "title": "Meet a new neighbour",
+  "mixedReview": [
+    {
+      "lesson": "1.1",
+      "exercise": {
+        "type": "listen-choose",
+        "fr": "Bonsoir, madame.",
+        "options": ["Good evening, madam.", "Goodbye, madam.", "Thank you, madam."],
+        "answer": 0
+      }
+    },
+    {
+      "lesson": "1.2",
+      "exercise": {
+        "type": "multiple-choice",
+        "prompt": "Someone asks: « Comment vous appelez-vous ? » What do you answer?",
+        "options": ["Je m'appelle Sam.", "Très bien, merci.", "De rien."],
+        "answer": 0
+      }
+    },
+    {
+      "lesson": "1.3",
+      "exercise": {
+        "type": "multiple-choice",
+        "prompt": "How do you ask someone to spell their name?",
+        "options": ["Pouvez-vous épeler, s'il vous plaît ?", "Pouvez-vous répéter, s'il vous plaît ?", "Comment allez-vous ?"],
+        "answer": 0
+      }
+    },
+    {
+      "lesson": "1.4",
+      "exercise": {
+        "type": "listen-choose",
+        "fr": "Plus lentement, s'il vous plaît.",
+        "options": ["More slowly, please.", "A little, please.", "Can you repeat, please?"],
+        "answer": 0
+      }
+    },
+    {
+      "lesson": "1.1",
+      "exercise": {
+        "type": "fill-blank",
+        "before": "Merci ",
+        "after": " !",
+        "answer": "beaucoup",
+        "en": "Thank you very much!"
+      }
+    },
+    {
+      "lesson": "1.2",
+      "exercise": {
+        "type": "word-order",
+        "en": "My first name is Sam.",
+        "words": ["Mon", "prénom,", "c'est", "Sam."]
+      }
+    },
+    {
+      "lesson": "1.3",
+      "exercise": {
+        "type": "dictation",
+        "fr": "Ça s'écrit comment ?",
+        "en": "How is that spelled?"
+      }
+    },
+    {
+      "lesson": "1.4",
+      "exercise": {
+        "type": "multiple-choice",
+        "prompt": "You don't know the French for \"receipt\". What do you ask?",
+        "options": ["Comment dit-on « receipt » en français ?", "Je parle un peu français.", "D'accord, merci."],
+        "answer": 0
+      }
+    }
+  ],
+  "task": {
+    "canDo": "meet a new neighbour: greet them, introduce yourself, spell your name and ask them to repeat",
+    "setting": "You've just moved into an apartment in Ottawa. In the hallway you meet your new neighbour, Mme Tremblay. Answer each line out loud, then compare with the model answer. Any good answer counts, not only the model.",
+    "steps": [
+      {
+        "heard": { "speaker": "Mme Tremblay", "fr": "Bonjour ! Comment allez-vous ?", "en": "Hello! How are you?" },
+        "instruction": "Greet her, say you're very well, and ask how she is.",
+        "model": { "fr": "Bonjour, madame. Très bien, merci. Et vous ?", "en": "Hello, madam. Very well, thank you. And you?" }
+      },
+      {
+        "heard": {
+          "speaker": "Mme Tremblay",
+          "fr": "Bien, merci. Je m'appelle Julie Tremblay. Comment vous appelez-vous ?",
+          "en": "Fine, thank you. My name is Julie Tremblay. What's your name?"
+        },
+        "instruction": "Introduce yourself.",
+        "model": {
+          "fr": "Je m'appelle Sam Patel. Enchanté.",
+          "en": "My name is Sam Patel. Nice to meet you. (Use your own name. A woman writes Enchantée; it sounds the same.)"
+        }
+      },
+      {
+        "heard": { "speaker": "Mme Tremblay", "fr": "Patel ? Ça s'écrit comment ?", "en": "Patel? How is that spelled?" },
+        "instruction": "Spell your family name.",
+        "model": { "fr": "P, A, T, E, L.", "en": "P, A, T, E, L. (Spell your own name.)" }
+      },
+      {
+        "heard": {
+          "speaker": "Mme Tremblay",
+          "fr": "Et mon nom, c'est Tremblay : T, R, E, M, B, L, A, i grec.",
+          "en": "And my name is Tremblay: T, R, E, M, B, L, A, Y."
+        },
+        "instruction": "She spelled it too fast. Say you don't understand and ask her to repeat more slowly.",
+        "model": {
+          "fr": "Pardon, je ne comprends pas. Pouvez-vous répéter plus lentement, s'il vous plaît ?",
+          "en": "Sorry, I don't understand. Can you repeat more slowly, please?"
+        }
+      },
+      {
+        "heard": { "speaker": "Mme Tremblay", "fr": "Bien sûr. T… R… E… M… B… L… A… i grec.", "en": "Of course. T… R… E… M… B… L… A… Y." },
+        "instruction": "Thank her and say goodbye.",
+        "model": { "fr": "Merci beaucoup, madame Tremblay. Au revoir ! Bonne journée !", "en": "Thank you very much, Mrs. Tremblay. Goodbye! Have a good day!" }
+      }
+    ]
+  },
+  "checklist": [
+    { "lesson": "1.1", "canDo": "greet someone, say goodbye and be polite" },
+    { "lesson": "1.2", "canDo": "say your name and ask someone's" },
+    { "lesson": "1.3", "canDo": "spell your name and follow someone spelling theirs" },
+    { "lesson": "1.4", "canDo": "say you don't understand and ask for help" }
+  ],
+  "review": { "status": "unreviewed" }
+}

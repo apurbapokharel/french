@@ -1,5 +1,5 @@
 import { h } from "./dom";
-import { lessonById } from "./content";
+import { checkpointByUnit, lessonById } from "./content";
 import { startPage } from "./page";
 import { stopSpeaking } from "./speech";
 import { lessonListView } from "./views/lessonList";
@@ -11,6 +11,7 @@ import { whyView } from "./views/why";
 import { roadmapView } from "./views/roadmap";
 import { examsView } from "./views/exams";
 import { setupView } from "./views/setup";
+import { checkpointView } from "./views/checkpoint";
 import { refreshDueBadge } from "./srs";
 
 function notFound(): HTMLElement {
@@ -30,6 +31,9 @@ function resolve(hash: string): { title: string; view: HTMLElement } {
   const lessonMatch = path.match(/^\/lessons\/([^/]+)$/);
   const lesson = lessonMatch && lessonById(decodeURIComponent(lessonMatch[1]));
   if (lesson) return { title: `${lesson.id} ${lesson.title}`, view: lessonView(lesson) };
+  const checkpointMatch = path.match(/^\/checkpoints\/(\d+)$/);
+  const checkpoint = checkpointMatch && checkpointByUnit(Number(checkpointMatch[1]));
+  if (checkpoint) return { title: `Checkpoint ${checkpoint.unit}: ${checkpoint.title}`, view: checkpointView(checkpoint) };
   return { title: "Not found", view: notFound() };
 }
 
