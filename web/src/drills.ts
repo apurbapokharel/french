@@ -1,8 +1,19 @@
 import { fill, h } from "./dom";
 import type { Lesson } from "./content";
 import type { Phrase } from "./content/types/lesson";
-import { fetchHealth, healthStatus, transcribe, type TranscribeResult, type TranscribedWord } from "./ai";
+import {
+  fetchHealth,
+  healthStatus,
+  score,
+  transcribe,
+  type ApiFailureCode,
+  type ExpectedWord,
+  type Score,
+  type Transcription,
+  type TranscribedWord,
+} from "./ai";
 import { pageSignal } from "./page";
+import { drillScore, recordDrillScore } from "./progress";
 import { recordingSupported, startRecording, type RecorderError, type Recording } from "./recorder";
 import { stopSpeaking } from "./speech";
 import { frenchItem } from "./ui";
@@ -11,12 +22,15 @@ const MAX_RECORDING_MS = 20000;
 const SETUP_HREF = "#/setup";
 
 let active: { recording: Recording; reset: () => void } | null = null;
+const playbackUrls = new Set<string>();
 
-const ERROR_TEXT: Record<Exclude<TranscribeResult, { ok: true }>["code"] | RecorderError, string> = {
+const ERROR_TEXT: Record<ApiFailureCode | RecorderError, string> = {
   audio_decode_failed: "The local AI couldn't read the recording. Try recording again.",
   audio_too_long: "That recording was too long. Keep it under 30 seconds.",
   model_not_ready: "The local AI is still loading its speech model. Try again in a moment.",
   engine_error: "Something went wrong inside the local AI. Try again, or restart french-ai serve.",
+  expected_invalid: "This sentence has no words the local AI can compare with. Please report it as a mistake.",
+  not_implemented: "The local AI can't do this yet. Update it to the latest version.",
   server_unreachable: "Couldn't reach the local AI. Check that french-ai serve is still running.",
   unexpected_response: "The local AI sent an answer this page doesn't understand. Update it to the latest version.",
   unsupported: "This browser can't record audio. Try a recent Chrome or Safari.",
@@ -37,7 +51,7 @@ function heardWord(word: TranscribedWord): HTMLElement {
   return h("span", { class: confidenceClass(word.probability), title }, word.word);
 }
 
-function heardView(result: Extract<TranscribeResult, { ok: true }>["transcription"]): HTMLElement {
+function heardView(result: Transcription): HTMLElement {
   const text = result.text.trim();
   const words = result.words.length > 0 ? result.words.map(heardWord) : [text];
   return h(
@@ -52,15 +66,90 @@ function heardView(result: Extract<TranscribeResult, { ok: true }>["transcriptio
   );
 }
 
+const WORD_TITLE: Record<ExpectedWord["status"], (word: ExpectedWord) => string> = {
+  correct: () => "Heard",
+  substituted: (word) => `Heard "${word.heard}" instead`,
+  missed: () => "Not heard",
+};
+
+function expectedWordView(word: ExpectedWord): HTMLElement {
+  return h(
+    "span",
+    { class: `expected ${word.status}`, title: WORD_TITLE[word.status](word) },
+    word.word,
+    word.status === "substituted" && h("span", { class: "instead" }, word.heard),
+  );
+}
+
+function extraWordsView(result: Score): HTMLElement | null {
+  if (result.extra_words.length === 0) return null;
+  const where = (position: number) => {
+    if (position === 0) return "at the start";
+    if (position >= result.expected_words.length) return "at the end";
+    return `after "${result.expected_words[position - 1].word}"`;
+  };
+  return h(
+    "p",
+    { class: "muted small" },
+    "Also heard: ",
+    ...result.extra_words.flatMap((extra, i) => [
+      i > 0 ? ", " : "",
+      h("span", { lang: "fr" }, `"${extra.word}"`),
+      ` ${where(extra.position)}`,
+    ]),
+  );
+}
+
+function scoreView(result: Score): HTMLElement {
+  return h(
+    "div",
+    { class: "score-result" },
+    h("p", { class: "score-line" }, h("strong", {}, `Score: ${result.score}`), " / 100"),
+    h("p", { class: "expected-words", lang: "fr" }, ...result.expected_words.map(expectedWordView)),
+    extraWordsView(result),
+  );
+}
+
+function playbackButton(audio: Blob): { button: HTMLElement; url: string } {
+  const url = URL.createObjectURL(audio);
+  playbackUrls.add(url);
+  const button = h(
+    "button",
+    {
+      type: "button",
+      class: "playback",
+      onclick: () => {
+        stopSpeaking();
+        new Audio(url).play();
+      },
+    },
+    "▶ My recording",
+  );
+  return { button, url };
+}
+
+function revokePlayback(url: string | null): void {
+  if (!url) return;
+  URL.revokeObjectURL(url);
+  playbackUrls.delete(url);
+}
+
 /**
- * A record button and the place where what the local AI heard appears. Only one recording runs at a time.
+ * A record button and the place where the result appears. Only one recording runs at a time.
  *
+ * @param expected the sentence the learner should say; when given, the recording is scored against it,
+ *   otherwise the output shows only what the local AI heard
+ * @param onScore called with each score
  * @returns the button and the output element, for the caller to place
  */
-export function recordControls(): { button: HTMLButtonElement; output: HTMLElement } {
+export function recordControls(
+  expected?: string,
+  onScore?: (result: Score) => void,
+): { button: HTMLButtonElement; output: HTMLElement } {
   const output = h("div", { class: "drill-output", "aria-live": "polite" });
   const button = h("button", { type: "button", class: "record" }, "● Record");
   let state: "idle" | "starting" | "recording" | "sending" = "idle";
+  let playbackUrl: string | null = null;
 
   const reset = () => {
     state = "idle";
@@ -75,9 +164,25 @@ export function recordControls(): { button: HTMLButtonElement; output: HTMLEleme
     button.textContent = "Listening…";
     button.classList.remove("recording");
     fill(output, h("p", { class: "muted" }, "The local AI is working out what you said…"));
-    const result = await transcribe(audio);
-    if (pageSignal().aborted) return;
-    fill(output, result.ok ? heardView(result.transcription) : h("p", { class: "notice" }, ERROR_TEXT[result.code]));
+    revokePlayback(playbackUrl);
+    const { button: playback, url } = playbackButton(audio);
+    playbackUrl = url;
+    if (expected === undefined) {
+      const result = await transcribe(audio);
+      if (pageSignal().aborted) return;
+      fill(output, playback, result.ok ? heardView(result.value) : h("p", { class: "notice" }, ERROR_TEXT[result.code]));
+    } else {
+      const result = await score(audio, expected);
+      if (pageSignal().aborted) return;
+      if (result.ok) onScore?.(result.value);
+      fill(
+        output,
+        playback,
+        ...(result.ok
+          ? [scoreView(result.value), heardView(result.value.transcription)]
+          : [h("p", { class: "notice" }, ERROR_TEXT[result.code])]),
+      );
+    }
     reset();
   };
 
@@ -122,14 +227,23 @@ export function recordControls(): { button: HTMLButtonElement; output: HTMLEleme
   return { button, output };
 }
 
-function drillRow(drill: Phrase): HTMLElement {
-  const { button, output } = recordControls();
+function bestText(lessonId: string, index: number): string {
+  const saved = drillScore(lessonId, index);
+  return saved ? `Best ${saved.best} · last ${saved.last}` : "";
+}
+
+function drillRow(lessonId: string, drill: Phrase, index: number): HTMLElement {
+  const best = h("span", { class: "drill-best muted small" }, bestText(lessonId, index));
+  const { button, output } = recordControls(drill.fr, (result) => {
+    recordDrillScore(lessonId, index, result.method, result.score);
+    best.textContent = bestText(lessonId, index);
+  });
   return h(
     "li",
     { class: "drill" },
     frenchItem(drill.fr, drill.uncertain),
     h("span", { class: "en" }, drill.en),
-    h("div", { class: "drill-actions" }, button),
+    h("div", { class: "drill-actions" }, button, best),
     output,
   );
 }
@@ -192,6 +306,8 @@ export function stopRecordingOnLeave(): void {
     () => {
       active?.recording.cancel();
       active = null;
+      playbackUrls.forEach((url) => URL.revokeObjectURL(url));
+      playbackUrls.clear();
     },
     { once: true },
   );
@@ -212,9 +328,9 @@ export function drillSection(lesson: Lesson): HTMLElement {
     h(
       "p",
       { class: "muted" },
-      "Listen to a sentence, press Record, say it, then press Stop. The local AI shows what it heard. Your recording is processed only on your computer and is never saved.",
+      "Listen to a sentence, press Record, say it, then press Stop. The local AI scores how many of the words it recognised: green was heard, orange was heard as another word, red wasn't heard. It checks your words, not your accent. Your recording is processed only on your computer and is never saved.",
     ),
     recordingSupported ? serverNotice() : h("p", { class: "notice" }, ERROR_TEXT.unsupported),
-    h("ol", { class: "drill-list" }, ...lesson.drills.map(drillRow)),
+    h("ol", { class: "drill-list" }, ...lesson.drills.map((drill, i) => drillRow(lesson.id, drill, i))),
   );
 }

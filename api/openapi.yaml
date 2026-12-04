@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: French local AI server
-  version: 1.1.0
+  version: 1.2.0
   license:
     name: MIT
     identifier: MIT
@@ -27,6 +27,7 @@ paths:
         The request body is the recording itself. Its Content-Type names the format the browser
         recorded (for example audio/webm, audio/mp4 or audio/wav); any audio type the server can
         decode is accepted. The audio is decoded to 16 kHz mono and transcribed as French.
+        Parts without speech are removed first, so a recording with no speech gives an empty transcript.
         Recordings longer than 30 seconds are rejected.
       requestBody:
         required: true
@@ -66,6 +67,99 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /v1/score:
+    post:
+      operationId: score
+      summary: Score a recording of an expected French sentence
+      description: >
+        The request body is the recording, exactly as for /v1/transcribe. The expected sentence is
+        the query parameter expected. The server transcribes the recording, then aligns the
+        transcript with the expected sentence word by word. Before comparing, both are normalized:
+        lower case, punctuation removed, typographic apostrophes made straight, hyphens split into
+        separate words, and accents ignored. Each expected word comes back as correct, substituted
+        or missed, and words heard but not expected come back as extra words. The method field names
+        the scoring method, so it can change without changing this response.
+      parameters:
+        - name: expected
+          in: query
+          required: true
+          description: The sentence the learner was asked to say, as shown to them
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 500
+          examples:
+            drill:
+              value: "Bonjour, madame. Comment allez-vous ?"
+      requestBody:
+        required: true
+        content:
+          audio/*:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The score, the word-by-word result and the transcript
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Score"
+        "400":
+          description: >
+            The recording could not be decoded (code audio_decode_failed), or the expected sentence
+            has no words (code expected_invalid)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The recording is longer than 30 seconds (code audio_too_long)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Transcription failed inside the serving engine (code engine_error)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The model is still loading or failed to load (code model_not_ready)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/pronunciation:
+    post:
+      operationId: pronunciation
+      summary: Reserved for phoneme-level pronunciation feedback
+      description: >
+        Reserved for a later release, which will report the sounds actually spoken. It takes the same
+        request as /v1/score and currently always answers 501 with code not_implemented.
+      parameters:
+        - name: expected
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 500
+      requestBody:
+        required: true
+        content:
+          audio/*:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "501":
+          description: Not implemented yet (code not_implemented)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   schemas:
     Health:
@@ -77,7 +171,7 @@ components:
           examples: ["0.1.0"]
         api_version:
           type: string
-          examples: ["1.1.0"]
+          examples: ["1.2.0"]
         engine:
           type: ["string", "null"]
           description: Active serving engine, or null when none is loaded
@@ -147,13 +241,73 @@ components:
             How confident the model is in the word it chose (free decoding), or null when the
             engine does not report it
           examples: [0.39]
+    Score:
+      type: object
+      required: [method, score, expected_words, extra_words, transcription]
+      properties:
+        method:
+          type: string
+          description: Identifies the scoring method; changes when the method changes
+          examples: ["word-align-1"]
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: 100 × correct expected words ÷ all expected words, rounded; extra words don't lower it
+          examples: [60]
+        expected_words:
+          type: array
+          minItems: 1
+          description: The expected sentence split into words, in order, each with its result
+          items:
+            $ref: "#/components/schemas/ExpectedWord"
+        extra_words:
+          type: array
+          description: Words heard that match no expected word, in the order heard
+          items:
+            $ref: "#/components/schemas/ExtraWord"
+        transcription:
+          $ref: "#/components/schemas/Transcription"
+    ExpectedWord:
+      type: object
+      required: [word, status, heard]
+      properties:
+        word:
+          type: string
+          description: The expected word as written in the sentence, without punctuation
+          examples: ["allez"]
+        status:
+          type: string
+          enum: [correct, substituted, missed]
+          description: >
+            correct when the word was heard, substituted when another word was heard in its place,
+            missed when nothing was heard in its place
+        heard:
+          type: ["string", "null"]
+          description: The word heard in its place, as transcribed, or null when missed
+          examples: ["ça"]
+    ExtraWord:
+      type: object
+      required: [word, position]
+      properties:
+        word:
+          type: string
+          description: The extra word as transcribed
+          examples: ["euh"]
+        position:
+          type: integer
+          minimum: 0
+          description: >
+            How many expected words come before it: 0 means before the first expected word, and the
+            number of expected words means after the last
+          examples: [2]
     Error:
       type: object
       required: [code, message]
       properties:
         code:
           type: string
-          enum: [audio_decode_failed, audio_too_long, model_not_ready, engine_error]
+          enum: [audio_decode_failed, audio_too_long, model_not_ready, engine_error, expected_invalid, not_implemented]
           description: Machine-readable error code; clients act on this
         message:
           type: string

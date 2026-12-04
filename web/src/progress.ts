@@ -1,7 +1,7 @@
 import { readSetting, writeSetting } from "./storage";
 
 const KEY = "progress";
-const VERSION = 4;
+const VERSION = 5;
 
 export const M1_LESSON_COUNT = 32;
 
@@ -10,9 +10,17 @@ export interface ExerciseResult {
   at: string;
 }
 
+export interface DrillScore {
+  method: string;
+  last: number;
+  best: number;
+  at: string;
+}
+
 export interface LessonProgress {
   completedAt?: string;
   results: Record<string, ExerciseResult>;
+  drills?: Record<string, DrillScore>;
 }
 
 export type TaskSelfCheck = "could" | "not-yet";
@@ -54,6 +62,7 @@ const MIGRATIONS: Record<number, (data: Raw) => Raw> = {
   1: (data) => ({ ...data, version: 2, cards: data.cards ?? {} }),
   2: (data) => ({ ...data, version: 3, targetExam: data.targetExam ?? "undecided" }),
   3: (data) => ({ ...data, version: 4, checkpoints: data.checkpoints ?? {} }),
+  4: (data) => ({ ...data, version: 5 }),
 };
 
 function fresh(): Progress {
@@ -68,12 +77,23 @@ function isResult(value: unknown): value is ExerciseResult {
   return isRecord(value) && typeof value.correct === "boolean" && typeof value.at === "string";
 }
 
+function isDrillScore(value: unknown): value is DrillScore {
+  return (
+    isRecord(value) &&
+    typeof value.method === "string" &&
+    typeof value.last === "number" &&
+    typeof value.best === "number" &&
+    typeof value.at === "string"
+  );
+}
+
 function isLessonProgress(value: unknown): value is LessonProgress {
   return (
     isRecord(value) &&
     (value.completedAt === undefined || typeof value.completedAt === "string") &&
     isRecord(value.results) &&
-    Object.values(value.results).every(isResult)
+    Object.values(value.results).every(isResult) &&
+    (value.drills === undefined || (isRecord(value.drills) && Object.values(value.drills).every(isDrillScore)))
   );
 }
 
@@ -223,6 +243,34 @@ export function exerciseResult(scope: ResultScope, key: string): ExerciseResult 
 export function recordResult(scope: ResultScope, key: string, correct: boolean): void {
   const results = "lesson" in scope ? entry(scope.lesson).results : checkpointEntry(scope.checkpoint).results;
   results[key] = { correct, at: new Date().toISOString() };
+  markActive();
+  save();
+}
+
+/**
+ * The saved score of one speaking drill.
+ *
+ * @param lessonId lesson id
+ * @param index the drill's position in the lesson
+ * @returns the last and best score with the method that gave them, or undefined when the drill hasn't been scored
+ */
+export function drillScore(lessonId: string, index: number): DrillScore | undefined {
+  return state.lessons[lessonId]?.drills?.[String(index)];
+}
+
+/**
+ * Save a speaking drill's score and count today as active. A score from a different method starts a new best.
+ *
+ * @param lessonId lesson id
+ * @param index the drill's position in the lesson
+ * @param method the scoring method the server reported
+ * @param score the score, 0 to 100
+ */
+export function recordDrillScore(lessonId: string, index: number, method: string, score: number): void {
+  const drills = (entry(lessonId).drills ??= {});
+  const previous = drills[String(index)];
+  const best = previous?.method === method ? Math.max(previous.best, score) : score;
+  drills[String(index)] = { method, last: score, best, at: new Date().toISOString() };
   markActive();
   save();
 }

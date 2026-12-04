@@ -60,7 +60,11 @@ class FasterWhisperEngine:
         if self._whisper is None:
             raise RuntimeError("model is not loaded")
         segments, _ = self._whisper.transcribe(
-            samples, language="fr", task="transcribe", word_timestamps=True
+            samples,
+            language="fr",
+            task="transcribe",
+            word_timestamps=True,
+            vad_filter=True,
         )
         segments = list(segments)
         text = "".join(segment.text for segment in segments)
