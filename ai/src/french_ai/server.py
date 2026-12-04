@@ -4,6 +4,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import Enum
+from typing import Literal
 
 import numpy as np
 from fastapi import FastAPI, Request
@@ -15,9 +16,11 @@ from pydantic import BaseModel
 
 from french_ai import ALLOWED_ORIGINS, API_VERSION, SERVER_VERSION
 from french_ai.engines import Engine, FasterWhisperEngine
+from french_ai.scoring import METHOD, score_words, tokens
 
 SAMPLE_RATE = 16000
 MAX_AUDIO_SECONDS = 30
+MAX_EXPECTED_CHARS = 500
 
 
 class Status(Enum):
@@ -50,6 +53,25 @@ class Transcription(BaseModel):
     model: str
     engine: str
     processing_ms: int
+
+
+class ExpectedWord(BaseModel):
+    word: str
+    status: Literal["correct", "substituted", "missed"]
+    heard: str | None
+
+
+class ExtraWord(BaseModel):
+    word: str
+    position: int
+
+
+class Score(BaseModel):
+    method: str
+    score: int
+    expected_words: list[ExpectedWord]
+    extra_words: list[ExtraWord]
+    transcription: Transcription
 
 
 class LoadState:
@@ -110,6 +132,24 @@ def decode(body: bytes) -> np.ndarray:
     return samples
 
 
+def check_expected(expected: str) -> None:
+    """Check the sentence a recording is scored against.
+
+    Args:
+        expected: the expected sentence from the query string.
+
+    Raises:
+        ApiError: expected_invalid when it is empty, longer than MAX_EXPECTED_CHARS
+            or has no words.
+    """
+    if not 1 <= len(expected) <= MAX_EXPECTED_CHARS or not tokens(expected):
+        raise ApiError(
+            "expected_invalid",
+            400,
+            f"expected must have 1 to {MAX_EXPECTED_CHARS} characters and at least one word",
+        )
+
+
 def create_app() -> FastAPI:
     """Build the API app.
 
@@ -149,6 +189,10 @@ def create_app() -> FastAPI:
             processing_ms=round((time.perf_counter() - started) * 1000),
         )
 
+    def require_ready() -> None:
+        if state.status != Status.READY:
+            raise ApiError("model_not_ready", 503, f"model is {state.status.value}")
+
     @app.exception_handler(ApiError)
     async def api_error(request: Request, err: ApiError) -> JSONResponse:
         return JSONResponse(
@@ -169,9 +213,30 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/transcribe", operation_id="transcribe")
     async def transcribe(request: Request) -> Transcription:
-        if state.status != Status.READY:
-            raise ApiError("model_not_ready", 503, f"model is {state.status.value}")
+        require_ready()
         return await run_in_threadpool(run_transcription, await request.body())
+
+    @app.post("/v1/score", operation_id="score")
+    async def score(request: Request, expected: str = "") -> Score:
+        require_ready()
+        check_expected(expected)
+        transcription = await run_in_threadpool(
+            run_transcription, await request.body()
+        )
+        result = score_words(expected, transcription.text)
+        return Score(
+            method=METHOD,
+            score=result.score,
+            expected_words=[ExpectedWord(**vars(word)) for word in result.expected],
+            extra_words=[ExtraWord(**vars(word)) for word in result.extra],
+            transcription=transcription,
+        )
+
+    @app.post("/v1/pronunciation", operation_id="pronunciation")
+    def pronunciation(expected: str = "") -> None:
+        raise ApiError(
+            "not_implemented", 501, "pronunciation feedback is not implemented yet"
+        )
 
     app.add_middleware(
         CORSMiddleware,

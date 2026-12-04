@@ -1,7 +1,7 @@
 from importlib.metadata import version
 
 SERVER_VERSION = version("french-ai")
-API_VERSION = "1.1.0"
+API_VERSION = "1.2.0"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 ALLOWED_ORIGINS = [
